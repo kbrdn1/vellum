@@ -725,6 +725,19 @@ fn header_line_flags_production_with_a_warning_badge() {
 }
 
 #[test]
+fn header_line_keeps_the_prod_badge_when_the_engine_name_is_wide() {
+  // The prod marker is a safety signal (#20): on a header too narrow for both
+  // badges, a wide engine name must not crowd it out. PROD's width is reserved
+  // first, so the engine badge truncates instead of the marker vanishing.
+  let long = "a".repeat(100);
+  let text = flat(&header_line(&long, true, 40));
+  assert!(
+    text.contains("PROD"),
+    "the prod badge survives a wide engine name: {text:?}"
+  );
+}
+
+#[test]
 fn header_line_omits_the_prod_badge_when_not_production() {
   let text = flat(&header_line("postgres", false, 40));
   assert!(
