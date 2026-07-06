@@ -27,7 +27,8 @@ fn help_prints_subcommands() {
     .stdout(predicate::str::contains("--db"))
     .stdout(predicate::str::contains("--interactive"))
     .stdout(predicate::str::contains("--conn"))
-    .stdout(predicate::str::contains("connect"));
+    .stdout(predicate::str::contains("connect"))
+    .stdout(predicate::str::contains("export"));
 }
 
 #[test]
@@ -225,6 +226,211 @@ fn one_shot_escapes_tabs_and_newlines_in_cells() {
     .success()
     // The literal escaped form appears; the raw tab/newline does not split it.
     .stdout(predicate::str::contains("a\\tb\\nc"));
+}
+
+#[test]
+fn export_help_shows_its_options() {
+  // `vellum export --help` short-circuits before any DB/keyring access, so it is
+  // CI-safe. It documents the source (`--db` / `--conn`), the query, the format,
+  // and the output target.
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--help"]);
+  cmd
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("--db"))
+    .stdout(predicate::str::contains("--conn"))
+    .stdout(predicate::str::contains("--query"))
+    .stdout(predicate::str::contains("--format"))
+    .stdout(predicate::str::contains("--table"))
+    .stdout(predicate::str::contains("--output"));
+}
+
+#[test]
+fn export_csv_writes_the_expected_file() {
+  // The #17 acceptance CLI case: `vellum export --db … --query … --format csv
+  // --output <file>` writes the CSV to the file and exits 0. Read it back and
+  // assert the exact contents (header + rows, no quoting needed here).
+  let db = common::seeded_db();
+  let out = tempfile::NamedTempFile::new().unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args([
+    "--query",
+    "select id, label from items order by id",
+    "--format",
+    "csv",
+    "--output",
+  ]);
+  cmd.arg(out.path());
+  cmd.assert().success();
+
+  let written = std::fs::read_to_string(out.path()).unwrap();
+  assert_eq!(written, "id,label\n1,alpha\n2,beta\n3,gamma\n");
+}
+
+#[test]
+fn export_json_to_stdout() {
+  // No `--output` → the export goes to stdout (pipe-friendly, the scriptable
+  // path). JSON is the array-of-objects shape.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id, label from items order by id", "--format", "json"]);
+  cmd.assert().success().stdout(predicate::str::contains(
+    r#"[{"id":1,"label":"alpha"},{"id":2,"label":"beta"},{"id":3,"label":"gamma"}]"#,
+  ));
+}
+
+#[test]
+fn export_defaults_to_csv() {
+  // `--format` omitted defaults to CSV (the LazySQL-parity default).
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id, label from items order by id"]);
+  cmd
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("id,label"))
+    .stdout(predicate::str::contains("1,alpha"));
+}
+
+#[test]
+fn export_without_a_source_errors() {
+  // Neither `--db` nor `--conn` is a usage error, reported clearly (not a
+  // silent empty export).
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--query", "select 1"]);
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("--db").or(predicate::str::contains("--conn")));
+}
+
+#[test]
+fn export_sql_writes_insert_statements() {
+  // `--format sql --table <name>` emits one dialect-correct INSERT per row.
+  // `--db` is SQLite, so identifiers use ANSI double quotes.
+  let db = common::seeded_db();
+  let out = tempfile::NamedTempFile::new().unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args([
+    "--query",
+    "select id, label from items order by id",
+    "--format",
+    "sql",
+    "--table",
+    "items",
+    "--output",
+  ]);
+  cmd.arg(out.path());
+  cmd.assert().success();
+
+  let written = std::fs::read_to_string(out.path()).unwrap();
+  assert_eq!(
+    written,
+    "INSERT INTO \"items\" (\"id\", \"label\") VALUES (1, 'alpha');\n\
+     INSERT INTO \"items\" (\"id\", \"label\") VALUES (2, 'beta');\n\
+     INSERT INTO \"items\" (\"id\", \"label\") VALUES (3, 'gamma');\n"
+  );
+}
+
+#[test]
+fn export_sql_requires_a_table() {
+  // `--format sql` needs a target table — the INSERTs are meaningless without
+  // one. clap enforces it, so the run fails with a message naming `--table`.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id from items", "--format", "sql"]);
+  cmd.assert().failure().stderr(predicate::str::contains("--table"));
+}
+
+#[test]
+fn export_refuses_to_overwrite_the_source_db() {
+  // `--output` pointing at the source `--db` file would truncate the database
+  // after the read-only query — the RO driver guards the connection, not a
+  // stray filesystem write. It must refuse and leave the DB byte-for-byte
+  // intact.
+  let db = common::seeded_db();
+  let before = std::fs::read(db.path()).unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select * from items", "--format", "csv", "--output"]);
+  cmd.arg(db.path());
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("source database"));
+  assert_eq!(
+    std::fs::read(db.path()).unwrap(),
+    before,
+    "the source DB must be untouched"
+  );
+}
+
+#[test]
+fn export_conn_dsn_refuses_to_overwrite_the_dsn_source() {
+  // A SQLite `--conn` driven by a `VELLUM_DSN_<NAME>` override reads the DSN's
+  // file, not `connection.path`. The overwrite guard must resolve the real
+  // source from the DSN — `-o <that file>` still refuses and leaves it intact.
+  let dir = tempfile::tempdir().unwrap();
+  let db_path = dir.path().join("data.sqlite");
+  common::seed_sql(
+    &db_path,
+    &["create table items (id integer)", "insert into items (id) values (1)"],
+  );
+  std::fs::write(
+    dir.path().join(".vellum.toml"),
+    "[connections.local]\nbackend = \"sqlite\"\npath = \"./unused.sqlite\"\n",
+  )
+  .unwrap();
+  let before = std::fs::read(&db_path).unwrap();
+
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd
+    .current_dir(dir.path())
+    .env("VELLUM_DSN_LOCAL", format!("sqlite:{}", db_path.display()))
+    .args([
+      "export",
+      "--conn",
+      "local",
+      "--query",
+      "select * from items",
+      "--format",
+      "csv",
+      "--output",
+    ]);
+  cmd.arg(&db_path);
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("source database"));
+  assert_eq!(
+    std::fs::read(&db_path).unwrap(),
+    before,
+    "the DSN source DB must be untouched"
+  );
+}
+
+#[test]
+fn export_rejected_write_exits_one() {
+  // Export runs through the same read-only `driver.query`, so a non-SELECT is
+  // refused here too — export is not a bypass around the read gate.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "delete from items", "--format", "csv"]);
+  cmd.assert().failure().code(1);
 }
 
 #[test]

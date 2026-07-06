@@ -123,6 +123,15 @@ percent-encoding = "2"
 # platform equivalent elsewhere) — `dirs` resolves the latter portably. The
 # roadmap's chosen path crate (ARCHITECTURE §stack, "gwm ✓").
 dirs = "6"
+# Result export (#17). `csv` owns the CSV quoting (commas, quotes, newlines) so
+# the layout survives arbitrary TEXT — hand-rolling that is exactly the flimsy
+# path. `serde_json` serialises the rows to JSON; `preserve_order` keeps the
+# emitted object keys in query-column order (its default `BTreeMap` would sort
+# them alphabetically and silently reshuffle `select id, label`). Already in the
+# tree via sqlx (`json` feature) — pinned direct so the export path doesn't lean
+# on a transitive.
+csv = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # OS keyring backend for the `SecretStore` port (#72). keyring 3.x makes the
 # platform backend non-default, so it is selected per-OS: macOS Keychain,
