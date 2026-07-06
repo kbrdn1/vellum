@@ -242,6 +242,7 @@ fn export_help_shows_its_options() {
     .stdout(predicate::str::contains("--conn"))
     .stdout(predicate::str::contains("--query"))
     .stdout(predicate::str::contains("--format"))
+    .stdout(predicate::str::contains("--table"))
     .stdout(predicate::str::contains("--output"));
 }
 
@@ -308,6 +309,48 @@ fn export_without_a_source_errors() {
     .assert()
     .failure()
     .stderr(predicate::str::contains("--db").or(predicate::str::contains("--conn")));
+}
+
+#[test]
+fn export_sql_writes_insert_statements() {
+  // `--format sql --table <name>` emits one dialect-correct INSERT per row.
+  // `--db` is SQLite, so identifiers use ANSI double quotes.
+  let db = common::seeded_db();
+  let out = tempfile::NamedTempFile::new().unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args([
+    "--query",
+    "select id, label from items order by id",
+    "--format",
+    "sql",
+    "--table",
+    "items",
+    "--output",
+  ]);
+  cmd.arg(out.path());
+  cmd.assert().success();
+
+  let written = std::fs::read_to_string(out.path()).unwrap();
+  assert_eq!(
+    written,
+    "INSERT INTO \"items\" (\"id\", \"label\") VALUES (1, 'alpha');\n\
+     INSERT INTO \"items\" (\"id\", \"label\") VALUES (2, 'beta');\n\
+     INSERT INTO \"items\" (\"id\", \"label\") VALUES (3, 'gamma');\n"
+  );
+}
+
+#[test]
+fn export_sql_requires_a_table() {
+  // `--format sql` needs a target table — the INSERTs are meaningless without
+  // one. clap enforces it, so the run fails with a message naming `--table`.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id from items", "--format", "sql"]);
+  cmd.assert().failure().stderr(predicate::str::contains("--table"));
 }
 
 #[test]
