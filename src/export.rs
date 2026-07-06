@@ -70,16 +70,17 @@ pub fn to_json(result: &QueryResult) -> Result<String> {
 /// rigorous per-dialect escaping (not "always parametrise", which governs the
 /// live-write path) is how injection/data-integrity is honoured here: a value
 /// that closes its quote re-imports as an inert string, never a statement.
-/// Identifiers (incl. the user-supplied `table`) are quoted per dialect via
-/// [`Backend::quote_ident`]. One INSERT per row re-imports more robustly than a
-/// single multi-row statement. Zero rows → empty string.
+/// Identifiers are quoted per dialect via [`Backend::quote_ident`]; the
+/// user-supplied `table` may be schema-qualified (`schema.table`), each segment
+/// quoted separately. One INSERT per row re-imports more robustly than a single
+/// multi-row statement. Zero rows → empty string.
 ///
 /// ponytail: dialect coverage is exhaustive over `Backend` (the match won't
 /// compile if an engine is added without handling it) — no silent wrong-SQL
 /// path. `Json` is emitted as a string literal (a PG `jsonb` column casts it on
-/// insert); array values fall back to their `Display` text quoted as a string.
+/// insert); a Postgres array becomes an escaped `ARRAY[…]` constructor.
 pub fn to_sql(result: &QueryResult, table: &str, backend: Backend) -> Result<String> {
-  let table_ident = backend.quote_ident(table);
+  let table_ident = quote_qualified(table, backend);
   let columns = result
     .columns
     .iter()
@@ -96,6 +97,18 @@ pub fn to_sql(result: &QueryResult, table: &str, backend: Backend) -> Result<Str
     out.push_str(&format!("INSERT INTO {table_ident} ({columns}) VALUES ({values});\n"));
   }
   Ok(out)
+}
+
+/// Quote a possibly schema-qualified identifier (`schema.table`) per dialect,
+/// quoting each dotted segment — `public.items` → `"public"."items"`, not the
+/// single literal `"public.items"` (which targets a table whose name contains a
+/// dot). A plain name is a single segment, unchanged.
+fn quote_qualified(ident: &str, backend: Backend) -> String {
+  ident
+    .split('.')
+    .map(|seg| backend.quote_ident(seg))
+    .collect::<Vec<_>>()
+    .join(".")
 }
 
 /// One cell as a SQL literal in `backend`'s dialect.
@@ -125,9 +138,20 @@ fn sql_literal(value: &Value, backend: Backend) -> String {
         Backend::Sqlite | Backend::MySql => format!("X'{hex}'"),
       }
     }
-    // Arrays are Postgres-only; quote the `{…}` display as a string literal the
-    // array column casts on insert.
-    Value::Array(_) => sql_string(&value.to_string(), backend),
+    // Arrays are Postgres-only. Emit the `ARRAY[…]` constructor so each element
+    // is escaped as its own literal (a text element with a comma/quote/`NULL`
+    // survives re-import — `Value`'s array `Display` is not round-trippable). An
+    // empty array can't infer its type as `ARRAY[]`, so fall back to the `'{}'`
+    // literal, which defers to the column type on insert.
+    Value::Array(items) if items.is_empty() => sql_string("{}", backend),
+    Value::Array(items) => {
+      let elements = items
+        .iter()
+        .map(|item| sql_literal(item, backend))
+        .collect::<Vec<_>>()
+        .join(", ");
+      format!("ARRAY[{elements}]")
+    }
   }
 }
 
