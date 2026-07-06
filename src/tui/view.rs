@@ -296,10 +296,15 @@ pub fn header_line(label: &str, production: bool, width: usize) -> Line<'static>
   // The left side (engine badge + optional PROD badge) may use at most the room
   // left of the pinned version chip, so the line stays exactly `width` wide.
   let left_budget = width - version_w;
+  // PROD is a safety signal — reserve its width *first* so a wide engine name on
+  // a narrow header truncates the engine badge, never the marker (#20).
+  const PROD: &str = " PROD ";
+  let prod_reserved = if production { PROD.width().min(left_budget) } else { 0 };
+  let engine_budget = left_budget - prod_reserved;
   let mut spans: Vec<Span<'static>> = Vec::new();
   let mut used = 0usize;
-  if !label.is_empty() {
-    let badge = truncate(&format!(" {label} "), left_budget);
+  if !label.is_empty() && engine_budget > 0 {
+    let badge = truncate(&format!(" {label} "), engine_budget);
     used = badge.width();
     spans.push(Span::styled(
       badge,
@@ -311,8 +316,10 @@ pub fn header_line(label: &str, production: bool, width: usize) -> Line<'static>
         .add_modifier(Modifier::BOLD),
     ));
   }
-  if production && used < left_budget {
-    let badge = truncate(" PROD ", left_budget - used);
+  if production {
+    // Whatever's left after the engine badge — ≥ `prod_reserved` by
+    // construction, so the marker always gets its reserved room.
+    let badge = truncate(PROD, left_budget - used);
     used += badge.width();
     spans.push(Span::styled(
       badge,
