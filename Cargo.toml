@@ -51,7 +51,7 @@ thiserror = "2"
 # Config + frozen `.vellum.toml` contract: serde derives the typed model,
 # `toml` parses the file. No I/O here — just string → struct + validation.
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1.1"
 # Connection secrets: never in the TOML. `secrecy` wraps in-memory passwords so
 # they zeroize on drop and never land in a `Debug` log. The `keyring` backend
 # (OS keychain) lands behind the `SecretStore` port alongside it (per-OS deps
