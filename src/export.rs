@@ -65,8 +65,81 @@ pub fn to_json(result: &QueryResult) -> Result<String> {
 
 /// Render a result as `INSERT` statements targeting `table`, one per row, in
 /// `backend`'s SQL dialect.
-pub fn to_sql(_result: &QueryResult, _table: &str, _backend: Backend) -> Result<String> {
-  Ok(String::new())
+///
+/// A static `.sql` dump can't use bound parameters, so values are literals —
+/// rigorous per-dialect escaping (not "always parametrise", which governs the
+/// live-write path) is how injection/data-integrity is honoured here: a value
+/// that closes its quote re-imports as an inert string, never a statement.
+/// Identifiers (incl. the user-supplied `table`) are quoted per dialect via
+/// [`Backend::quote_ident`]. One INSERT per row re-imports more robustly than a
+/// single multi-row statement. Zero rows → empty string.
+///
+/// ponytail: dialect coverage is exhaustive over `Backend` (the match won't
+/// compile if an engine is added without handling it) — no silent wrong-SQL
+/// path. `Json` is emitted as a string literal (a PG `jsonb` column casts it on
+/// insert); array values fall back to their `Display` text quoted as a string.
+pub fn to_sql(result: &QueryResult, table: &str, backend: Backend) -> Result<String> {
+  let table_ident = backend.quote_ident(table);
+  let columns = result
+    .columns
+    .iter()
+    .map(|c| backend.quote_ident(&c.name))
+    .collect::<Vec<_>>()
+    .join(", ");
+  let mut out = String::new();
+  for row in &result.rows {
+    let values = row
+      .iter()
+      .map(|v| sql_literal(v, backend))
+      .collect::<Vec<_>>()
+      .join(", ");
+    out.push_str(&format!("INSERT INTO {table_ident} ({columns}) VALUES ({values});\n"));
+  }
+  Ok(out)
+}
+
+/// One cell as a SQL literal in `backend`'s dialect.
+fn sql_literal(value: &Value, backend: Backend) -> String {
+  match value {
+    Value::Null => "NULL".to_string(),
+    Value::Int(i) => i.to_string(),
+    // No NaN/Infinity literal in SQL — emit NULL (same as JSON).
+    Value::Float(x) if x.is_finite() => x.to_string(),
+    Value::Float(_) => "NULL".to_string(),
+    // Exact decimal text is already a valid numeric literal.
+    Value::Decimal(s) => s.clone(),
+    // Postgres is strict about boolean columns; `1`/`0` are fine for SQLite and
+    // MySQL (and SQLite never even builds `Bool`).
+    Value::Bool(b) => match backend {
+      Backend::Postgres => if *b { "TRUE" } else { "FALSE" }.to_string(),
+      Backend::Sqlite | Backend::MySql => if *b { "1" } else { "0" }.to_string(),
+    },
+    Value::Text(s) | Value::Timestamp(s) => sql_string(s, backend),
+    // A jsonb column casts a string literal on insert; keep the raw text.
+    Value::Json(s) => sql_string(s, backend),
+    // Blob literal: standard `X'…'` on SQLite/MySQL, bytea hex input on PG.
+    Value::Bytes(bytes) => {
+      let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+      match backend {
+        Backend::Postgres => format!("'\\x{hex}'"),
+        Backend::Sqlite | Backend::MySql => format!("X'{hex}'"),
+      }
+    }
+    // Arrays are Postgres-only; quote the `{…}` display as a string literal the
+    // array column casts on insert.
+    Value::Array(_) => sql_string(&value.to_string(), backend),
+  }
+}
+
+/// Quote and escape a string literal for `backend`. Every dialect doubles the
+/// single quote (`'` → `''`); MySQL's default mode also treats `\` as an escape,
+/// so it must be doubled there (SQLite/Postgres leave it literal).
+fn sql_string(s: &str, backend: Backend) -> String {
+  let escaped = match backend {
+    Backend::MySql => s.replace('\\', "\\\\").replace('\'', "''"),
+    Backend::Postgres | Backend::Sqlite => s.replace('\'', "''"),
+  };
+  format!("'{escaped}'")
 }
 
 /// Map one cell to its JSON representation.
