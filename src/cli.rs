@@ -7,11 +7,12 @@
 
 use std::io::IsTerminal;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::config::Config;
 use crate::driver::{connect_named, Driver, SqliteDriver};
 use crate::error::{Result, VellumError};
+use crate::export;
 use crate::keyring_store::{store_secret, KeyringStore};
 use crate::model::{Backend, QueryResult};
 use crate::secrets::{resolve, Credential, MemoryStore, SecretStore, SecretString};
@@ -73,15 +74,59 @@ pub enum Command {
     #[arg(value_name = "NAME")]
     name: String,
   },
+
+  /// Export a read-only query result to CSV or JSON (writes a file, or stdout).
+  ///
+  /// The scriptable counterpart to browse: run one `SELECT` and serialise the
+  /// rows. Source is either a `--db` SQLite file or a named `--conn` connection
+  /// (same resolution as browse). Goes through the same read-only `query`, so a
+  /// non-SELECT is refused here too.
+  Export(ExportArgs),
+}
+
+/// Arguments for `vellum export`. Exactly one source (`--db` / `--conn`) is
+/// required — clap enforces they're mutually exclusive.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+  /// SQLite database file to query (read-only). Use instead of `--conn`.
+  #[arg(long, value_name = "FILE", conflicts_with = "conn")]
+  pub db: Option<std::path::PathBuf>,
+
+  /// Named `.vellum.toml` connection to query (read-only). Use instead of `--db`.
+  #[arg(long, value_name = "NAME", conflicts_with = "db")]
+  pub conn: Option<String>,
+
+  /// SQL query to run. Read-only: a single `SELECT`-style statement.
+  #[arg(short = 'q', long, value_name = "SQL")]
+  pub query: String,
+
+  /// Output format.
+  #[arg(long, value_enum, default_value = "csv")]
+  pub format: ExportFormat,
+
+  /// Write to this file instead of stdout.
+  #[arg(short = 'o', long, value_name = "FILE")]
+  pub output: Option<std::path::PathBuf>,
+}
+
+/// The export serialisation format (`--format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExportFormat {
+  Csv,
+  Json,
 }
 
 /// Run the resolved CLI. Returns `Ok(())` on success; the binary maps an `Err`
 /// to a non-zero exit in `main` (the one-shot `exit 0 / exit 1` contract).
 pub async fn run(cli: Cli) -> Result<()> {
   // A subcommand takes the whole run; the default surface applies only when
-  // none is given.
+  // none is given. `connect` is sync (prompt + keyring); `export` is async (it
+  // opens a driver and runs a query).
   if let Some(command) = cli.command {
-    return run_command(command);
+    return match command {
+      Command::Connect { name } => connect(&name),
+      Command::Export(args) => run_export(args).await,
+    };
   }
   // `--conn <name>` browses a named `.vellum.toml` connection (read-only). It
   // conflicts with `--db` at the clap layer; a query against a named connection
@@ -139,12 +184,65 @@ pub async fn run(cli: Cli) -> Result<()> {
   }
 }
 
-/// Dispatch a subcommand. Kept sync — `connect` prompts and hits the OS
-/// keyring, no async work — and called before any async path in [`run`].
-fn run_command(command: Command) -> Result<()> {
-  match command {
-    Command::Connect { name } => connect(&name),
+/// `vellum export`: resolve the source to a read-only driver, run the query,
+/// serialise the result, and write it to the `--output` file or stdout.
+async fn run_export(args: ExportArgs) -> Result<()> {
+  let driver = export_driver(args.db, args.conn).await?;
+  let result = driver.query(&args.query).await?;
+  let rendered = match args.format {
+    ExportFormat::Csv => export::to_csv(&result)?,
+    ExportFormat::Json => export::to_json(&result)?,
+  };
+  write_export(&rendered, args.output.as_deref())
+}
+
+/// Resolve an export source to a read-only driver: a `--db` SQLite file, or a
+/// named `--conn` connection (same config + credential resolution as browse).
+/// Exactly one is required; clap already rejects passing both.
+async fn export_driver(db: Option<std::path::PathBuf>, conn: Option<String>) -> Result<Box<dyn Driver>> {
+  match (db, conn) {
+    // `conn` is guaranteed `None` here (clap `conflicts_with`), so `_` is safe.
+    (Some(path), _) => Ok(Box::new(SqliteDriver::open_readonly(&path).await?)),
+    (None, Some(name)) => {
+      let config = Config::load()?;
+      let connection = config.connections.get(&name).ok_or_else(|| {
+        VellumError::Arg(format!(
+          "no connection `{name}` in `.vellum.toml` — run `vellum connect {name}` or add a `[connections.{name}]` entry"
+        ))
+      })?;
+      let credential = resolve_credential(connection.backend, &name, &KeyringStore::new())?;
+      connect_named(connection, credential).await
+    }
+    (None, None) => Err(VellumError::Arg(
+      "export needs a source: pass --db <FILE> or --conn <NAME>".to_string(),
+    )),
   }
+}
+
+/// Write the rendered export to `path`, or to stdout when `None`. The file gets
+/// the exact bytes; stdout gains a trailing newline only when the payload lacks
+/// one (JSON), so a shell prompt doesn't butt against the last line. A closed
+/// stdout (piped into `head`) is a clean exit, not a panic — same as the
+/// one-shot print path.
+fn write_export(rendered: &str, path: Option<&std::path::Path>) -> Result<()> {
+  use std::io::Write as _;
+
+  let Some(path) = path else {
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(rendered.as_bytes()) {
+      return swallow_broken_pipe(e);
+    }
+    if !rendered.ends_with('\n') {
+      if let Err(e) = out.write_all(b"\n") {
+        return swallow_broken_pipe(e);
+      }
+    }
+    return match out.flush() {
+      Ok(()) => Ok(()),
+      Err(e) => swallow_broken_pipe(e),
+    };
+  };
+  Ok(std::fs::write(path, rendered)?)
 }
 
 /// `vellum --conn <name>`: load `.vellum.toml`, resolve the connection's
