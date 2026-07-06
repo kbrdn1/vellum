@@ -4,8 +4,8 @@
 //! parsed back to a `serde_json::Value` so the round-trip is structural.
 
 use serde_json::json;
-use vellum::export::{to_csv, to_json};
-use vellum::model::{Column, QueryResult, TypeKind, Value};
+use vellum::export::{to_csv, to_json, to_sql};
+use vellum::model::{Backend, Column, QueryResult, TypeKind, Value};
 
 /// Build a result from column `(name, kind)` pairs and positional rows. The
 /// `kind` is incidental to export (cells serialise by value), so the tests pass
@@ -182,4 +182,156 @@ fn json_non_finite_floats_become_null() {
 fn json_of_zero_rows_is_empty_array() {
   let r = result(&[("id", TypeKind::Int)], vec![]);
   assert_eq!(to_json(&r).expect("json"), "[]");
+}
+
+// --- SQL export (#17, --format sql) --------------------------------------
+//
+// One `INSERT` per row (re-imports more robustly than one multi-row statement)
+// in the source engine's dialect — identifiers, string escaping, bool, and blob
+// literals all diverge. Pure string generation, so every dialect is unit-tested
+// with no server.
+
+#[test]
+fn sql_emits_one_insert_per_row() {
+  let r = result(
+    &[("id", TypeKind::Int), ("label", TypeKind::Text)],
+    vec![
+      vec![Value::Int(1), Value::Text("alpha".into())],
+      vec![Value::Int(2), Value::Text("beta".into())],
+    ],
+  );
+  assert_eq!(
+    to_sql(&r, "items", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"items\" (\"id\", \"label\") VALUES (1, 'alpha');\n\
+     INSERT INTO \"items\" (\"id\", \"label\") VALUES (2, 'beta');\n"
+  );
+}
+
+#[test]
+fn sql_escapes_single_quotes_so_a_value_cannot_break_out() {
+  // Injection/data-integrity: a value crafted to close the literal and inject a
+  // statement must round-trip as an inert string (doubled quote), not run.
+  let r = result(
+    &[("c", TypeKind::Text)],
+    vec![vec![Value::Text("'); DROP TABLE x;--".into())]],
+  );
+  assert_eq!(
+    to_sql(&r, "t", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"t\" (\"c\") VALUES ('''); DROP TABLE x;--');\n"
+  );
+}
+
+#[test]
+fn sql_null_is_a_bare_keyword() {
+  let r = result(&[("c", TypeKind::Null)], vec![vec![Value::Null]]);
+  assert_eq!(
+    to_sql(&r, "t", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"t\" (\"c\") VALUES (NULL);\n"
+  );
+}
+
+#[test]
+fn sql_numbers_and_decimals_are_bare() {
+  let r = result(
+    &[("i", TypeKind::Int), ("f", TypeKind::Float), ("d", TypeKind::Decimal)],
+    vec![vec![
+      Value::Int(-7),
+      Value::Float(1.5),
+      Value::Decimal("12345678901234567890.5".into()),
+    ]],
+  );
+  assert_eq!(
+    to_sql(&r, "t", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"t\" (\"i\", \"f\", \"d\") VALUES (-7, 1.5, 12345678901234567890.5);\n"
+  );
+}
+
+#[test]
+fn sql_non_finite_float_is_null() {
+  let r = result(&[("f", TypeKind::Float)], vec![vec![Value::Float(f64::NAN)]]);
+  assert_eq!(
+    to_sql(&r, "t", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"t\" (\"f\") VALUES (NULL);\n"
+  );
+}
+
+#[test]
+fn sql_bool_is_1_0_on_sqlite_and_mysql_but_true_false_on_postgres() {
+  let r = result(
+    &[("a", TypeKind::Bool), ("b", TypeKind::Bool)],
+    vec![vec![Value::Bool(true), Value::Bool(false)]],
+  );
+  assert!(to_sql(&r, "t", Backend::Sqlite).unwrap().contains("VALUES (1, 0)"));
+  assert!(to_sql(&r, "t", Backend::MySql).unwrap().contains("VALUES (1, 0)"));
+  // Postgres is strict about boolean columns — `1` would be rejected.
+  assert!(to_sql(&r, "t", Backend::Postgres)
+    .unwrap()
+    .contains("VALUES (TRUE, FALSE)"));
+}
+
+#[test]
+fn sql_identifiers_follow_the_dialect() {
+  let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
+  // Postgres/SQLite: ANSI double quotes. MySQL: backticks (its default mode
+  // reads `"` as a string literal).
+  assert!(to_sql(&r, "t", Backend::Postgres)
+    .unwrap()
+    .starts_with("INSERT INTO \"t\" (\"id\")"));
+  assert!(to_sql(&r, "t", Backend::MySql)
+    .unwrap()
+    .starts_with("INSERT INTO `t` (`id`)"));
+}
+
+#[test]
+fn sql_escapes_the_table_name_identifier() {
+  // The table name is user input (`--table`) — it must be escaped as an
+  // identifier too, or it is an injection vector.
+  let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
+  assert!(to_sql(&r, "weird\"tbl", Backend::Postgres)
+    .unwrap()
+    .starts_with("INSERT INTO \"weird\"\"tbl\""));
+  assert!(to_sql(&r, "weird`tbl", Backend::MySql)
+    .unwrap()
+    .starts_with("INSERT INTO `weird``tbl`"));
+}
+
+#[test]
+fn sql_mysql_doubles_backslashes_but_ansi_engines_do_not() {
+  // MySQL's default mode treats `\` as an escape in string literals, so it must
+  // be doubled; SQLite/Postgres leave it literal (only `'` doubles).
+  let r = result(&[("c", TypeKind::Text)], vec![vec![Value::Text("a\\b".into())]]);
+  assert!(to_sql(&r, "t", Backend::MySql).unwrap().contains("VALUES ('a\\\\b')"));
+  assert!(to_sql(&r, "t", Backend::Sqlite).unwrap().contains("VALUES ('a\\b')"));
+}
+
+#[test]
+fn sql_blob_is_a_hex_literal_per_dialect() {
+  let r = result(&[("b", TypeKind::Bytes)], vec![vec![Value::Bytes(vec![0x00, 0xff])]]);
+  // SQLite/MySQL: standard `X'…'` blob literal. Postgres: bytea hex input.
+  assert!(to_sql(&r, "t", Backend::Sqlite).unwrap().contains("VALUES (X'00ff')"));
+  assert!(to_sql(&r, "t", Backend::MySql).unwrap().contains("VALUES (X'00ff')"));
+  assert!(to_sql(&r, "t", Backend::Postgres)
+    .unwrap()
+    .contains("VALUES ('\\x00ff')"));
+}
+
+#[test]
+fn sql_timestamp_and_json_are_string_literals() {
+  let r = result(
+    &[("ts", TypeKind::Timestamp), ("j", TypeKind::Json)],
+    vec![vec![
+      Value::Timestamp("2026-07-06T00:00:00Z".into()),
+      Value::Json(r#"{"k":1}"#.into()),
+    ]],
+  );
+  assert_eq!(
+    to_sql(&r, "t", Backend::Sqlite).expect("sql"),
+    "INSERT INTO \"t\" (\"ts\", \"j\") VALUES ('2026-07-06T00:00:00Z', '{\"k\":1}');\n"
+  );
+}
+
+#[test]
+fn sql_of_zero_rows_is_empty() {
+  let r = result(&[("id", TypeKind::Int)], vec![]);
+  assert_eq!(to_sql(&r, "t", Backend::Sqlite).expect("sql"), "");
 }

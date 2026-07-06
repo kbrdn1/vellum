@@ -8,7 +8,7 @@ use std::io;
 use serde_json::{Map, Value as Json};
 
 use crate::error::Result;
-use crate::model::{QueryResult, Value};
+use crate::model::{Backend, QueryResult, Value};
 
 /// Render a result as CSV: a header row of column names, then one record per
 /// row. `NULL` becomes an empty field; every other cell renders via `Value`'s
@@ -61,6 +61,12 @@ pub fn to_json(result: &QueryResult) -> Result<String> {
   // Non-finite floats are already mapped to `null` below, so this never hits
   // `serde_json`'s NaN/Infinity error; propagate it cleanly regardless.
   serde_json::to_string(&Json::Array(rows)).map_err(|e| io::Error::from(e).into())
+}
+
+/// Render a result as `INSERT` statements targeting `table`, one per row, in
+/// `backend`'s SQL dialect.
+pub fn to_sql(_result: &QueryResult, _table: &str, _backend: Backend) -> Result<String> {
+  Ok(String::new())
 }
 
 /// Map one cell to its JSON representation.
