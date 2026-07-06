@@ -335,3 +335,47 @@ fn sql_of_zero_rows_is_empty() {
   let r = result(&[("id", TypeKind::Int)], vec![]);
   assert_eq!(to_sql(&r, "t", Backend::Sqlite).expect("sql"), "");
 }
+
+#[test]
+fn sql_quotes_each_segment_of_a_schema_qualified_table() {
+  // `--table public.items` targets schema `public`, table `items` — each
+  // segment quotes separately, or the INSERT hits a table literally named
+  // `public.items`.
+  let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
+  assert!(to_sql(&r, "public.items", Backend::Postgres)
+    .unwrap()
+    .starts_with("INSERT INTO \"public\".\"items\" (\"id\")"));
+  assert!(to_sql(&r, "app.users", Backend::MySql)
+    .unwrap()
+    .starts_with("INSERT INTO `app`.`users` (`id`)"));
+  // An unqualified name is unchanged (a single segment).
+  assert!(to_sql(&r, "items", Backend::Postgres)
+    .unwrap()
+    .starts_with("INSERT INTO \"items\" (\"id\")"));
+}
+
+#[test]
+fn sql_postgres_array_uses_a_constructor_with_escaped_elements() {
+  // A `text[]` element with a comma / quote must survive re-import — the ANSI
+  // `ARRAY[…]` constructor escapes each element as its own literal (NULL bare).
+  let r = result(
+    &[("tags", TypeKind::Array)],
+    vec![vec![Value::Array(vec![
+      Value::Text("a,b".into()),
+      Value::Null,
+      Value::Text("it's".into()),
+    ])]],
+  );
+  assert_eq!(
+    to_sql(&r, "t", Backend::Postgres).expect("sql"),
+    "INSERT INTO \"t\" (\"tags\") VALUES (ARRAY['a,b', NULL, 'it''s']);\n"
+  );
+}
+
+#[test]
+fn sql_postgres_empty_array_is_the_braces_literal() {
+  // `ARRAY[]` can't infer its type in Postgres; the `'{}'` literal defers to the
+  // column type on insert.
+  let r = result(&[("tags", TypeKind::Array)], vec![vec![Value::Array(vec![])]]);
+  assert!(to_sql(&r, "t", Backend::Postgres).unwrap().contains("VALUES ('{}')"));
+}
