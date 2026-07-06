@@ -33,7 +33,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   doubling on MySQL), `NULL` / non-finite float as the bare keyword, bool as
   `1`/`0` or Postgres `TRUE`/`FALSE`, and blobs as `X'…'` / bytea `'\x…'`. The
   dialect match is exhaustive over the backend enum — a new engine won't compile
-  until it is handled, so there is no silent wrong-SQL path. The pure
+  until it is handled, so there is no silent wrong-SQL path. Schema-qualified
+  targets quote each segment (`public.items` -> `"public"."items"`), Postgres
+  arrays serialise as an escaped `ARRAY[...]` constructor, and a Postgres dump
+  leads with `SET standard_conforming_strings = on;`. Export **refuses an
+  `--output` that aliases the source database** (device+inode, catching a
+  symlink/hardlink and a `VELLUM_DSN_<NAME>` SQLite source) so a read-only query
+  can't truncate its own file. The pure
   `to_csv` / `to_json` / `to_sql` core takes no I/O; the CLI (and a later TUI
   action, #102) writes the file. A closed stdout pipe exits cleanly.
 - **Phase 1 — connection safe-mode flags (#20):** a `[connections.<name>]`
