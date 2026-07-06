@@ -87,16 +87,23 @@ pub fn to_sql(result: &QueryResult, table: &str, backend: Backend) -> Result<Str
     .map(|c| backend.quote_ident(&c.name))
     .collect::<Vec<_>>()
     .join(", ");
-  let mut out = String::new();
+  let mut body = String::new();
   for row in &result.rows {
     let values = row
       .iter()
       .map(|v| sql_literal(v, backend))
       .collect::<Vec<_>>()
       .join(", ");
-    out.push_str(&format!("INSERT INTO {table_ident} ({columns}) VALUES ({values});\n"));
+    body.push_str(&format!("INSERT INTO {table_ident} ({columns}) VALUES ({values});\n"));
   }
-  Ok(out)
+  // pg_dump-style: force the known-good string mode ahead of the inserts so a
+  // value with a backslash can't terminate its literal early under a target
+  // session with `standard_conforming_strings=off` (the `sql_string` escaping
+  // below is correct only when it's on). No header on an empty dump.
+  if backend == Backend::Postgres && !body.is_empty() {
+    return Ok(format!("SET standard_conforming_strings = on;\n{body}"));
+  }
+  Ok(body)
 }
 
 /// Quote a possibly schema-qualified identifier (`schema.table`) per dialect,
