@@ -765,3 +765,23 @@ fn the_target_follows_paging_then_sorting() {
   assert_eq!(target.offset, 0, "sort restarts at page 0");
   assert_eq!(target.order_by.as_deref(), Some(r#"ORDER BY "c0" ASC"#));
 }
+
+#[test]
+fn browse_flags_a_production_connection() {
+  // A `.vellum.toml` connection marked `production` threads into the browse
+  // session so the header can badge it in the warning colour (#20). An ordinary
+  // browse is not flagged.
+  let prod = App::browse(catalog(), caps(false), Backend::Sqlite, true);
+  assert!(prod.is_production(), "a production browse is flagged");
+
+  let dev = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  assert!(!dev.is_production(), "an ordinary browse is not production");
+}
+
+#[test]
+fn non_browse_modes_are_never_production() {
+  // The prod marker is a browse-connection property; one-shot and the SQL
+  // console carry no connection, so neither is ever production.
+  assert!(!App::new(grid(1, 1)).is_production());
+  assert!(!App::query().is_production());
+}

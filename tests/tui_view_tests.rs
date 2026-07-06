@@ -694,6 +694,44 @@ fn header_line_badges_the_engine_with_a_background_colour() {
 }
 
 #[test]
+fn header_line_flags_production_with_a_warning_badge() {
+  // A production connection gets a ` PROD ` badge on the warning colour role so
+  // a live-prod session is impossible to mistake for a dev one (#20).
+  let line = header_line("postgres", true, 40);
+  let prod = line
+    .spans
+    .iter()
+    .find(|s| s.content.contains("PROD"))
+    .expect("a PROD badge span");
+  assert_eq!(
+    prod.style.bg,
+    Some(Theme::default().warning),
+    "the prod badge sits on the warning role"
+  );
+}
+
+#[test]
+fn header_line_omits_the_prod_badge_when_not_production() {
+  let text = flat(&header_line("postgres", false, 40));
+  assert!(
+    !text.contains("PROD"),
+    "no prod badge on an ordinary connection: {text:?}"
+  );
+}
+
+#[test]
+fn browse_header_badges_a_production_connection() {
+  // End to end: a production browse renders a warning-coloured cell in the
+  // header row — proof that `App::is_production` is wired through
+  // `render_header` (#20), not merely available on the state.
+  let theme = Theme::default();
+  let app = browse_app_prod(true);
+  let buf = render_buffer(&app, 80, 14);
+  let has_warning = (0..buf.area.width).any(|x| buf[(x, 0)].bg == theme.warning);
+  assert!(has_warning, "the header row carries a warning-coloured prod badge");
+}
+
+#[test]
 fn header_line_pads_wide_characters_by_display_width() {
   // A CJK database name is 2 terminal cells per char. Padding must be measured
   // in display width, not char count, or the line overflows `width` and shoves
