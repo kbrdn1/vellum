@@ -15,6 +15,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Phase 1 — CSV / JSON export (#17):** a new `vellum export` subcommand runs
+  one read-only query and serialises the result. `--db <FILE>` (SQLite) or
+  `--conn <NAME>` (a named `.vellum.toml` connection, resolved exactly like
+  browse) picks the source; `--query <SQL>` runs through the same read-only
+  `driver.query` — export is not a bypass around the read gate — and
+  `--format csv|json` (default `csv`) with an optional `-o/--output <FILE>`
+  (stdout otherwise) picks the sink. CSV quoting (commas, embedded quotes,
+  newlines) is owned by the `csv` crate; `NULL` is an empty field. JSON is an
+  array of row objects with column order preserved (`preserve_order`), mapping
+  each cell — a non-finite float to `null` (JSON has no NaN), `Decimal` /
+  timestamps to their exact text, an inline object for valid embedded JSON (a
+  plain string otherwise), and a `<N bytes>` marker for blobs. The pure
+  `to_csv` / `to_json` core takes no I/O; the CLI (and a later TUI action, see
+  the follow-up) writes the file. A closed stdout pipe exits cleanly.
 - **Phase 1 — connection safe-mode flags (#20):** a `[connections.<name>]`
   entry now accepts `production = true` and `read_only = true` (both default
   off). A `production` connection is badged ` PROD ` in the browse header on a
