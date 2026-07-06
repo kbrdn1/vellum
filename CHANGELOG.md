@@ -15,20 +15,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Phase 1 — CSV / JSON export (#17):** a new `vellum export` subcommand runs
-  one read-only query and serialises the result. `--db <FILE>` (SQLite) or
+- **Phase 1 — CSV / JSON / SQL export (#17):** a new `vellum export` subcommand
+  runs one read-only query and serialises the result. `--db <FILE>` (SQLite) or
   `--conn <NAME>` (a named `.vellum.toml` connection, resolved exactly like
   browse) picks the source; `--query <SQL>` runs through the same read-only
   `driver.query` — export is not a bypass around the read gate — and
-  `--format csv|json` (default `csv`) with an optional `-o/--output <FILE>`
+  `--format csv|json|sql` (default `csv`) with an optional `-o/--output <FILE>`
   (stdout otherwise) picks the sink. CSV quoting (commas, embedded quotes,
   newlines) is owned by the `csv` crate; `NULL` is an empty field. JSON is an
   array of row objects with column order preserved (`preserve_order`), mapping
   each cell — a non-finite float to `null` (JSON has no NaN), `Decimal` /
   timestamps to their exact text, an inline object for valid embedded JSON (a
-  plain string otherwise), and a `<N bytes>` marker for blobs. The pure
-  `to_csv` / `to_json` core takes no I/O; the CLI (and a later TUI action, see
-  the follow-up) writes the file. A closed stdout pipe exits cleanly.
+  plain string otherwise), and a `<N bytes>` marker for blobs. **SQL** emits one
+  `INSERT` per row in the *source engine's* dialect (`--table <NAME>` names the
+  target): identifiers quoted per engine (ANSI `"` / MySQL backticks, incl. the
+  table name), string literals escaped against injection (`'` → `''`, plus `\`
+  doubling on MySQL), `NULL` / non-finite float as the bare keyword, bool as
+  `1`/`0` or Postgres `TRUE`/`FALSE`, and blobs as `X'…'` / bytea `'\x…'`. The
+  dialect match is exhaustive over the backend enum — a new engine won't compile
+  until it is handled, so there is no silent wrong-SQL path. The pure
+  `to_csv` / `to_json` / `to_sql` core takes no I/O; the CLI (and a later TUI
+  action, #102) writes the file. A closed stdout pipe exits cleanly.
 - **Phase 1 — connection safe-mode flags (#20):** a `[connections.<name>]`
   entry now accepts `production = true` and `read_only = true` (both default
   off). A `production` connection is badged ` PROD ` in the browse header on a
