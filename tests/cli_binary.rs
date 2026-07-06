@@ -27,7 +27,8 @@ fn help_prints_subcommands() {
     .stdout(predicate::str::contains("--db"))
     .stdout(predicate::str::contains("--interactive"))
     .stdout(predicate::str::contains("--conn"))
-    .stdout(predicate::str::contains("connect"));
+    .stdout(predicate::str::contains("connect"))
+    .stdout(predicate::str::contains("export"));
 }
 
 #[test]
@@ -225,6 +226,100 @@ fn one_shot_escapes_tabs_and_newlines_in_cells() {
     .success()
     // The literal escaped form appears; the raw tab/newline does not split it.
     .stdout(predicate::str::contains("a\\tb\\nc"));
+}
+
+#[test]
+fn export_help_shows_its_options() {
+  // `vellum export --help` short-circuits before any DB/keyring access, so it is
+  // CI-safe. It documents the source (`--db` / `--conn`), the query, the format,
+  // and the output target.
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--help"]);
+  cmd
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("--db"))
+    .stdout(predicate::str::contains("--conn"))
+    .stdout(predicate::str::contains("--query"))
+    .stdout(predicate::str::contains("--format"))
+    .stdout(predicate::str::contains("--output"));
+}
+
+#[test]
+fn export_csv_writes_the_expected_file() {
+  // The #17 acceptance CLI case: `vellum export --db … --query … --format csv
+  // --output <file>` writes the CSV to the file and exits 0. Read it back and
+  // assert the exact contents (header + rows, no quoting needed here).
+  let db = common::seeded_db();
+  let out = tempfile::NamedTempFile::new().unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args([
+    "--query",
+    "select id, label from items order by id",
+    "--format",
+    "csv",
+    "--output",
+  ]);
+  cmd.arg(out.path());
+  cmd.assert().success();
+
+  let written = std::fs::read_to_string(out.path()).unwrap();
+  assert_eq!(written, "id,label\n1,alpha\n2,beta\n3,gamma\n");
+}
+
+#[test]
+fn export_json_to_stdout() {
+  // No `--output` → the export goes to stdout (pipe-friendly, the scriptable
+  // path). JSON is the array-of-objects shape.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id, label from items order by id", "--format", "json"]);
+  cmd.assert().success().stdout(predicate::str::contains(
+    r#"[{"id":1,"label":"alpha"},{"id":2,"label":"beta"},{"id":3,"label":"gamma"}]"#,
+  ));
+}
+
+#[test]
+fn export_defaults_to_csv() {
+  // `--format` omitted defaults to CSV (the LazySQL-parity default).
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select id, label from items order by id"]);
+  cmd
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("id,label"))
+    .stdout(predicate::str::contains("1,alpha"));
+}
+
+#[test]
+fn export_without_a_source_errors() {
+  // Neither `--db` nor `--conn` is a usage error, reported clearly (not a
+  // silent empty export).
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--query", "select 1"]);
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("--db").or(predicate::str::contains("--conn")));
+}
+
+#[test]
+fn export_rejected_write_exits_one() {
+  // Export runs through the same read-only `driver.query`, so a non-SELECT is
+  // refused here too — export is not a bypass around the read gate.
+  let db = common::seeded_db();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "delete from items", "--format", "csv"]);
+  cmd.assert().failure().code(1);
 }
 
 #[test]
