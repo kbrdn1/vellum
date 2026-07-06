@@ -22,6 +22,17 @@ use crate::error::{Result, VellumError};
 use crate::model::catalog;
 use crate::model::{Backend, Column, QueryResult, Row, TypeKind, Value};
 
+/// The filesystem path a `sqlite:` DSN opens, parsed with sqlx's own options
+/// parser so it matches exactly what [`SqliteDriver::connect`] opens. The export
+/// overwrite-guard uses it to resolve the real source file when a connection is
+/// driven by a `VELLUM_DSN_<NAME>` override rather than a `path`. `None` if the
+/// DSN doesn't parse — the connect would fail anyway.
+pub fn sqlite_dsn_path(dsn: &str) -> Option<std::path::PathBuf> {
+  SqliteConnectOptions::from_str(dsn)
+    .ok()
+    .map(|options| options.get_filename().to_path_buf())
+}
+
 /// A connection to a SQLite database, backed by a sqlx pool.
 pub struct SqliteDriver {
   pool: SqlitePool,

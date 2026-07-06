@@ -10,7 +10,7 @@ use std::io::IsTerminal;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::config::Config;
-use crate::driver::{connect_named, Driver, SqliteDriver};
+use crate::driver::{connect_named, sqlite_dsn_path, Driver, SqliteDriver};
 use crate::error::{Result, VellumError};
 use crate::export;
 use crate::keyring_store::{store_secret, KeyringStore};
@@ -244,12 +244,21 @@ async fn export_driver(
           "no connection `{name}` in `.vellum.toml` — run `vellum connect {name}` or add a `[connections.{name}]` entry"
         ))
       })?;
+      let credential = resolve_credential(connection.backend, &name, &KeyringStore::new())?;
       // Only a SQLite connection reads a local file that `--output` could clobber.
+      // A `VELLUM_DSN_<NAME>` override resolves to a `Credential::Dsn`, and the
+      // real file is the DSN's — derived exactly as the driver opens it — not
+      // `connection.path`.
       let source = match connection.backend {
-        Backend::Sqlite => connection.path.as_deref().map(std::path::PathBuf::from),
+        Backend::Sqlite => match &credential {
+          Some(Credential::Dsn(dsn)) => {
+            use secrecy::ExposeSecret as _;
+            sqlite_dsn_path(dsn.expose_secret())
+          }
+          _ => connection.path.as_deref().map(std::path::PathBuf::from),
+        },
         Backend::Postgres | Backend::MySql => None,
       };
-      let credential = resolve_credential(connection.backend, &name, &KeyringStore::new())?;
       Ok((connect_named(connection, credential).await?, source))
     }
     (None, None) => Err(VellumError::Arg(

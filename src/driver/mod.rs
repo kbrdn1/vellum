@@ -13,7 +13,7 @@ pub mod sqlite;
 
 pub use mysql::MySqlDriver;
 pub use postgres::PostgresDriver;
-pub use sqlite::SqliteDriver;
+pub use sqlite::{sqlite_dsn_path, SqliteDriver};
 
 use async_trait::async_trait;
 
