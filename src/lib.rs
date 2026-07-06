@@ -11,6 +11,7 @@ pub mod config;
 pub mod driver;
 pub mod dsn;
 pub mod error;
+pub mod export;
 pub mod keyring_store;
 pub mod model;
 pub mod secrets;
