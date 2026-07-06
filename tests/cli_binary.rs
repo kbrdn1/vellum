@@ -354,6 +354,30 @@ fn export_sql_requires_a_table() {
 }
 
 #[test]
+fn export_refuses_to_overwrite_the_source_db() {
+  // `--output` pointing at the source `--db` file would truncate the database
+  // after the read-only query — the RO driver guards the connection, not a
+  // stray filesystem write. It must refuse and leave the DB byte-for-byte
+  // intact.
+  let db = common::seeded_db();
+  let before = std::fs::read(db.path()).unwrap();
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd.args(["export", "--db"]);
+  cmd.arg(db.path());
+  cmd.args(["--query", "select * from items", "--format", "csv", "--output"]);
+  cmd.arg(db.path());
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("source database"));
+  assert_eq!(
+    std::fs::read(db.path()).unwrap(),
+    before,
+    "the source DB must be untouched"
+  );
+}
+
+#[test]
 fn export_rejected_write_exits_one() {
   // Export runs through the same read-only `driver.query`, so a non-SELECT is
   // refused here too — export is not a bypass around the read gate.

@@ -273,10 +273,11 @@ fn sql_bool_is_1_0_on_sqlite_and_mysql_but_true_false_on_postgres() {
 fn sql_identifiers_follow_the_dialect() {
   let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
   // Postgres/SQLite: ANSI double quotes. MySQL: backticks (its default mode
-  // reads `"` as a string literal).
+  // reads `"` as a string literal). Postgres output leads with a `SET` header,
+  // so match on `contains` rather than `starts_with`.
   assert!(to_sql(&r, "t", Backend::Postgres)
     .unwrap()
-    .starts_with("INSERT INTO \"t\" (\"id\")"));
+    .contains("INSERT INTO \"t\" (\"id\")"));
   assert!(to_sql(&r, "t", Backend::MySql)
     .unwrap()
     .starts_with("INSERT INTO `t` (`id`)"));
@@ -289,7 +290,7 @@ fn sql_escapes_the_table_name_identifier() {
   let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
   assert!(to_sql(&r, "weird\"tbl", Backend::Postgres)
     .unwrap()
-    .starts_with("INSERT INTO \"weird\"\"tbl\""));
+    .contains("INSERT INTO \"weird\"\"tbl\""));
   assert!(to_sql(&r, "weird`tbl", Backend::MySql)
     .unwrap()
     .starts_with("INSERT INTO `weird``tbl`"));
@@ -344,14 +345,14 @@ fn sql_quotes_each_segment_of_a_schema_qualified_table() {
   let r = result(&[("id", TypeKind::Int)], vec![vec![Value::Int(1)]]);
   assert!(to_sql(&r, "public.items", Backend::Postgres)
     .unwrap()
-    .starts_with("INSERT INTO \"public\".\"items\" (\"id\")"));
+    .contains("INSERT INTO \"public\".\"items\" (\"id\")"));
   assert!(to_sql(&r, "app.users", Backend::MySql)
     .unwrap()
     .starts_with("INSERT INTO `app`.`users` (`id`)"));
   // An unqualified name is unchanged (a single segment).
   assert!(to_sql(&r, "items", Backend::Postgres)
     .unwrap()
-    .starts_with("INSERT INTO \"items\" (\"id\")"));
+    .contains("INSERT INTO \"items\" (\"id\")"));
 }
 
 #[test]
@@ -368,8 +369,24 @@ fn sql_postgres_array_uses_a_constructor_with_escaped_elements() {
   );
   assert_eq!(
     to_sql(&r, "t", Backend::Postgres).expect("sql"),
-    "INSERT INTO \"t\" (\"tags\") VALUES (ARRAY['a,b', NULL, 'it''s']);\n"
+    "SET standard_conforming_strings = on;\n\
+     INSERT INTO \"t\" (\"tags\") VALUES (ARRAY['a,b', NULL, 'it''s']);\n"
   );
+}
+
+#[test]
+fn sql_postgres_forces_standard_conforming_strings() {
+  // pg_dump-style: a leading `SET` pins the known-good string mode, so a value
+  // with a backslash can't terminate the literal early under a target session
+  // with `standard_conforming_strings=off`. Backslashes then stay literal (no
+  // doubling); SQLite/MySQL get no such header.
+  let r = result(&[("c", TypeKind::Text)], vec![vec![Value::Text("a\\b".into())]]);
+  let pg = to_sql(&r, "t", Backend::Postgres).expect("sql");
+  assert!(pg.starts_with("SET standard_conforming_strings = on;\n"));
+  assert!(pg.contains("VALUES ('a\\b')"));
+  assert!(!to_sql(&r, "t", Backend::Sqlite)
+    .unwrap()
+    .contains("standard_conforming_strings"));
 }
 
 #[test]
