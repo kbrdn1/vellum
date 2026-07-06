@@ -378,6 +378,50 @@ fn export_refuses_to_overwrite_the_source_db() {
 }
 
 #[test]
+fn export_conn_dsn_refuses_to_overwrite_the_dsn_source() {
+  // A SQLite `--conn` driven by a `VELLUM_DSN_<NAME>` override reads the DSN's
+  // file, not `connection.path`. The overwrite guard must resolve the real
+  // source from the DSN — `-o <that file>` still refuses and leaves it intact.
+  let dir = tempfile::tempdir().unwrap();
+  let db_path = dir.path().join("data.sqlite");
+  common::seed_sql(
+    &db_path,
+    &["create table items (id integer)", "insert into items (id) values (1)"],
+  );
+  std::fs::write(
+    dir.path().join(".vellum.toml"),
+    "[connections.local]\nbackend = \"sqlite\"\npath = \"./unused.sqlite\"\n",
+  )
+  .unwrap();
+  let before = std::fs::read(&db_path).unwrap();
+
+  let mut cmd = Command::cargo_bin("vellum").unwrap();
+  cmd
+    .current_dir(dir.path())
+    .env("VELLUM_DSN_LOCAL", format!("sqlite:{}", db_path.display()))
+    .args([
+      "export",
+      "--conn",
+      "local",
+      "--query",
+      "select * from items",
+      "--format",
+      "csv",
+      "--output",
+    ]);
+  cmd.arg(&db_path);
+  cmd
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("source database"));
+  assert_eq!(
+    std::fs::read(&db_path).unwrap(),
+    before,
+    "the DSN source DB must be untouched"
+  );
+}
+
+#[test]
 fn export_rejected_write_exits_one() {
   // Export runs through the same read-only `driver.query`, so a non-SELECT is
   // refused here too — export is not a bypass around the read gate.
