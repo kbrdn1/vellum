@@ -193,7 +193,18 @@ pub async fn run(cli: Cli) -> Result<()> {
 /// `vellum export`: resolve the source to a read-only driver, run the query,
 /// serialise the result, and write it to the `--output` file or stdout.
 async fn run_export(args: ExportArgs) -> Result<()> {
-  let driver = export_driver(args.db, args.conn).await?;
+  let (driver, source) = export_driver(args.db, args.conn).await?;
+  // Guard the write path: `--output` aliasing the source file would truncate the
+  // database once we write to it (the read-only driver protects the *connection*,
+  // not a stray filesystem write). Refuse before running the query.
+  if let (Some(output), Some(source)) = (args.output.as_deref(), source.as_deref()) {
+    if same_file(output, source) {
+      return Err(VellumError::Arg(format!(
+        "refusing to write the export over the source database ({}) — choose a different --output path",
+        source.display()
+      )));
+    }
+  }
   let result = driver.query(&args.query).await?;
   let rendered = match args.format {
     ExportFormat::Csv => export::to_csv(&result)?,
@@ -211,13 +222,21 @@ async fn run_export(args: ExportArgs) -> Result<()> {
   write_export(&rendered, args.output.as_deref())
 }
 
-/// Resolve an export source to a read-only driver: a `--db` SQLite file, or a
-/// named `--conn` connection (same config + credential resolution as browse).
-/// Exactly one is required; clap already rejects passing both.
-async fn export_driver(db: Option<std::path::PathBuf>, conn: Option<String>) -> Result<Box<dyn Driver>> {
+/// Resolve an export source to a read-only driver plus the local file it reads
+/// (if any), so the caller can refuse an `--output` that would clobber it: a
+/// `--db` SQLite file, or a named `--conn` connection (same config + credential
+/// resolution as browse). A network connection has no local file (`None`).
+/// Exactly one source is required; clap already rejects passing both.
+async fn export_driver(
+  db: Option<std::path::PathBuf>,
+  conn: Option<String>,
+) -> Result<(Box<dyn Driver>, Option<std::path::PathBuf>)> {
   match (db, conn) {
     // `conn` is guaranteed `None` here (clap `conflicts_with`), so `_` is safe.
-    (Some(path), _) => Ok(Box::new(SqliteDriver::open_readonly(&path).await?)),
+    (Some(path), _) => {
+      let driver = SqliteDriver::open_readonly(&path).await?;
+      Ok((Box::new(driver), Some(path)))
+    }
     (None, Some(name)) => {
       let config = Config::load()?;
       let connection = config.connections.get(&name).ok_or_else(|| {
@@ -225,12 +244,39 @@ async fn export_driver(db: Option<std::path::PathBuf>, conn: Option<String>) -> 
           "no connection `{name}` in `.vellum.toml` — run `vellum connect {name}` or add a `[connections.{name}]` entry"
         ))
       })?;
+      // Only a SQLite connection reads a local file that `--output` could clobber.
+      let source = match connection.backend {
+        Backend::Sqlite => connection.path.as_deref().map(std::path::PathBuf::from),
+        Backend::Postgres | Backend::MySql => None,
+      };
       let credential = resolve_credential(connection.backend, &name, &KeyringStore::new())?;
-      connect_named(connection, credential).await
+      Ok((connect_named(connection, credential).await?, source))
     }
     (None, None) => Err(VellumError::Arg(
       "export needs a source: pass --db <FILE> or --conn <NAME>".to_string(),
     )),
+  }
+}
+
+/// Whether two paths resolve to the same file on disk. On Unix this compares the
+/// device + inode (via `metadata`, which follows symlinks), so it catches a
+/// symlink *and* a hardlink to the source; elsewhere it compares canonical
+/// paths. A path that doesn't exist can't alias an existing source, so a failed
+/// stat is "not the same file".
+#[cfg(unix)]
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+  use std::os::unix::fs::MetadataExt as _;
+  match (std::fs::metadata(a), std::fs::metadata(b)) {
+    (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+    _ => false,
+  }
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+  match (a.canonicalize(), b.canonicalize()) {
+    (Ok(ca), Ok(cb)) => ca == cb,
+    _ => false,
   }
 }
 
