@@ -15,6 +15,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Phase 1 — connection safe-mode flags (#20):** a `[connections.<name>]`
+  entry now accepts `production = true` and `read_only = true` (both default
+  off). A `production` connection is badged ` PROD ` in the browse header on a
+  dedicated `warning` colour role — a saturated red, distinct from the softer
+  error red and the accent orange — so a live-prod session is impossible to
+  mistake for a dev one. `read_only` joins the schema frozen for 1.0 now
+  (bolting a field onto a frozen schema later is worse than carrying an
+  inert-but-parsed one); the check that refuses a write before execution rides
+  the write/diff gate (#64) — no write path exists yet, and every browse is
+  already read-only by construction regardless of the flag.
 - **Phase 1 — `vellum --conn <name>` browses a named connection (#95):** the
   connection manager is now wired end to end — `--conn <name>` loads
   `.vellum.toml` (discovered in the cwd first, then the global config dir via

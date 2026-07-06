@@ -73,6 +73,44 @@ fn applies_ui_defaults_when_section_omitted() {
 }
 
 #[test]
+fn parses_the_safe_mode_flags() {
+  // #20 — per-connection safety declared in the file: `production` (the red
+  // prod marker) and `read_only` (the write-gate opt-out). Both are part of the
+  // schema frozen for 1.0, so they parse now even though the write gate that
+  // enforces `read_only` lands with #64.
+  let toml = r#"
+    [connections.prod]
+    backend    = "postgres"
+    host       = "db.internal"
+    production = true
+    read_only  = true
+  "#;
+
+  let config = Config::from_toml_str(toml).expect("safe-mode flags should parse");
+
+  let prod = &config.connections["prod"];
+  assert!(prod.production, "`production = true` must be captured");
+  assert!(prod.read_only, "`read_only = true` must be captured");
+}
+
+#[test]
+fn safe_mode_flags_default_off_when_omitted() {
+  // Safe by construction reads the other way for the *markers*: an ordinary
+  // connection that says nothing is neither production nor read-only. (The
+  // read-only backstop still applies to every browse — this flag is the
+  // per-connection write-gate opt-out, not the read guarantee.)
+  let toml = r#"
+    [connections.dev]
+    backend = "sqlite"
+    path    = "./dev.db"
+  "#;
+
+  let dev = &Config::from_toml_str(toml).expect("file should parse").connections["dev"];
+  assert!(!dev.production, "`production` defaults off");
+  assert!(!dev.read_only, "`read_only` defaults off");
+}
+
+#[test]
 fn rejects_an_unknown_backend() {
   // The backend set is closed — an unrecognised engine name is a config
   // error, not a silently-accepted string.

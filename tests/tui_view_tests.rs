@@ -84,9 +84,9 @@ fn one_shot_table_keeps_the_vellum_title_and_no_browse_counter() {
 use vellum::driver::Capabilities;
 use vellum::model::catalog::{Catalog, Column as CatColumn, Database, Relation, RelationKind, Schema};
 
-/// A browse app over one database `main` with a `users(id)` table.
-fn browse_app() -> App {
-  let catalog = Catalog {
+/// One database `main` with a `users(id)` table — the shared browse catalog.
+fn sample_catalog() -> Catalog {
+  Catalog {
     databases: vec![Database {
       name: "main".into(),
       schemas: vec![Schema {
@@ -104,15 +104,26 @@ fn browse_app() -> App {
         }],
       }],
     }],
-  };
+  }
+}
+
+/// A browse app over [`sample_catalog`], not flagged production.
+fn browse_app() -> App {
+  browse_app_prod(false)
+}
+
+/// A browse app over [`sample_catalog`], flagged `production` per the argument
+/// (#20 header marker).
+fn browse_app_prod(production: bool) -> App {
   App::browse(
-    catalog,
+    sample_catalog(),
     Capabilities {
       explain: true,
       schemas: false,
       foreign_keys: true,
     },
     Backend::Sqlite,
+    production,
   )
 }
 
@@ -243,6 +254,7 @@ fn browse_sidebar_draws_tree_guides() {
       foreign_keys: true,
     },
     Backend::Postgres,
+    false,
   );
   app.on_key(' '); // expand db
   app.on_key('j'); // onto schema
@@ -296,6 +308,7 @@ fn schema_view_app() -> App {
       foreign_keys: true,
     },
     Backend::Postgres,
+    false,
   );
   app.on_key(' '); // expand db -> schema `public`
   app.on_key('j'); // onto the schema
@@ -409,6 +422,7 @@ fn browse_sidebar_icons_cover_every_node_kind() {
       foreign_keys: true,
     },
     Backend::Postgres,
+    false,
   );
   app.on_key(' '); // expand db -> reveals the `public` schema
   app.on_key('j'); // onto the schema
@@ -659,7 +673,7 @@ fn flat(line: &Line) -> String {
 
 #[test]
 fn header_line_pins_the_version_and_pads_to_width() {
-  let text = flat(&header_line("main", 40));
+  let text = flat(&header_line("main", false, 40));
   assert!(text.contains("main"), "db badge: {text:?}");
   assert!(text.contains("vellum"), "version chip: {text:?}");
   assert_eq!(text.chars().count(), 40, "padded to the exact width");
@@ -667,20 +681,20 @@ fn header_line_pins_the_version_and_pads_to_width() {
 
 #[test]
 fn header_line_without_a_database_is_just_the_padded_version() {
-  let text = flat(&header_line("", 30));
+  let text = flat(&header_line("", false, 30));
   assert!(text.contains("vellum"));
   assert_eq!(text.chars().count(), 30);
 }
 
 #[test]
 fn header_line_zero_width_is_empty() {
-  assert_eq!(flat(&header_line("main", 0)), "");
+  assert_eq!(flat(&header_line("main", false, 0)), "");
 }
 
 #[test]
 fn header_line_badges_the_engine_with_a_background_colour() {
   // The engine label reads as a filled badge (a background), not plain text.
-  let line = header_line("sqlite", 40);
+  let line = header_line("sqlite", false, 40);
   let badge = line
     .spans
     .iter()
@@ -694,11 +708,62 @@ fn header_line_badges_the_engine_with_a_background_colour() {
 }
 
 #[test]
+fn header_line_flags_production_with_a_warning_badge() {
+  // A production connection gets a ` PROD ` badge on the warning colour role so
+  // a live-prod session is impossible to mistake for a dev one (#20).
+  let line = header_line("postgres", true, 40);
+  let prod = line
+    .spans
+    .iter()
+    .find(|s| s.content.contains("PROD"))
+    .expect("a PROD badge span");
+  assert_eq!(
+    prod.style.bg,
+    Some(Theme::default().warning),
+    "the prod badge sits on the warning role"
+  );
+}
+
+#[test]
+fn header_line_keeps_the_prod_badge_when_the_engine_name_is_wide() {
+  // The prod marker is a safety signal (#20): on a header too narrow for both
+  // badges, a wide engine name must not crowd it out. PROD's width is reserved
+  // first, so the engine badge truncates instead of the marker vanishing.
+  let long = "a".repeat(100);
+  let text = flat(&header_line(&long, true, 40));
+  assert!(
+    text.contains("PROD"),
+    "the prod badge survives a wide engine name: {text:?}"
+  );
+}
+
+#[test]
+fn header_line_omits_the_prod_badge_when_not_production() {
+  let text = flat(&header_line("postgres", false, 40));
+  assert!(
+    !text.contains("PROD"),
+    "no prod badge on an ordinary connection: {text:?}"
+  );
+}
+
+#[test]
+fn browse_header_badges_a_production_connection() {
+  // End to end: a production browse renders a warning-coloured cell in the
+  // header row — proof that `App::is_production` is wired through
+  // `render_header` (#20), not merely available on the state.
+  let theme = Theme::default();
+  let app = browse_app_prod(true);
+  let buf = render_buffer(&app, 80, 14);
+  let has_warning = (0..buf.area.width).any(|x| buf[(x, 0)].bg == theme.warning);
+  assert!(has_warning, "the header row carries a warning-coloured prod badge");
+}
+
+#[test]
 fn header_line_pads_wide_characters_by_display_width() {
   // A CJK database name is 2 terminal cells per char. Padding must be measured
   // in display width, not char count, or the line overflows `width` and shoves
   // the pinned version chip off-screen (#88).
-  let line = header_line("数据库", 40);
+  let line = header_line("数据库", false, 40);
   assert!(
     flat(&line).contains("vellum"),
     "version chip preserved: {:?}",
@@ -712,7 +777,7 @@ fn header_line_truncates_a_wide_database_by_display_width() {
   // A database name far wider than the budget must truncate by display width so
   // the badge + chip still fit exactly, never overflowing (#88).
   let long = "数据库".repeat(20); // 60 CJK chars = 120 cells
-  let line = header_line(&long, 30);
+  let line = header_line(&long, false, 30);
   assert!(
     flat(&line).contains("vellum"),
     "version chip survives truncation: {:?}",

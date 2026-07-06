@@ -140,7 +140,7 @@ fn browse_app() -> App {
     schemas: false,
     foreign_keys: true,
   };
-  App::browse(catalog, caps, Backend::Sqlite)
+  App::browse(catalog, caps, Backend::Sqlite, false)
 }
 
 fn rel(schema: &str, relation: &str) -> RelationRef {

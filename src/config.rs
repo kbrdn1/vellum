@@ -47,6 +47,16 @@ pub struct Connection {
   /// SQLite (and other file-backed engines): path to the database file.
   pub path: Option<String>,
   pub sslmode: Option<String>,
+  /// Mark this connection **production**: the browse UI badges it in the
+  /// warning colour so a live-prod session is impossible to mistake for a dev
+  /// one (#20). Defaults off.
+  pub production: bool,
+  /// Opt this connection out of the (future) write gate: `true` means it may
+  /// only ever be read. Parsed and frozen into the 1.0 schema now; the check
+  /// that refuses a write before execution lands with the write/diff path
+  /// (#64). Every browse is already read-only by construction regardless of
+  /// this flag. Defaults off.
+  pub read_only: bool,
 }
 
 /// The `[ui]` block. Both fields default so a file may omit them (or the whole
@@ -109,6 +119,10 @@ struct RawConnection {
   path: Option<String>,
   #[serde(default)]
   sslmode: Option<String>,
+  #[serde(default)]
+  production: bool,
+  #[serde(default)]
+  read_only: bool,
   /// Captured as a raw TOML value so a secret of *any* type (string, integer,
   /// table, dotted key) trips the presence gate — rather than failing serde's
   /// type check first with a generic error that may echo the value. Only its
@@ -146,6 +160,8 @@ impl Config {
           database: conn.database,
           path: conn.path,
           sslmode: conn.sslmode,
+          production: conn.production,
+          read_only: conn.read_only,
         },
       );
     }

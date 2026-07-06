@@ -45,6 +45,8 @@ fn conn(backend: Backend) -> Connection {
     database: None,
     path: None,
     sslmode: None,
+    production: false,
+    read_only: false,
   }
 }
 

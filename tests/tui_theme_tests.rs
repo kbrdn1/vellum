@@ -32,4 +32,14 @@ fn claude_dark_maps_roles_to_the_anthropic_palette() {
   assert_eq!(t.schema, Color::Rgb(0xFF, 0xDF, 0x61), "schema nodes = warning yellow");
   assert_eq!(t.view, Color::Rgb(0xC7, 0x9B, 0xFF), "view nodes = special purple");
   assert_eq!(t.error, Color::Rgb(0xFF, 0x7A, 0x7A), "error log = red");
+  assert_eq!(t.warning, Color::Rgb(0xE5, 0x48, 0x4D), "warning = prod alarm red");
+}
+
+#[test]
+fn warning_is_its_own_role_not_error_or_accent() {
+  // The production marker (#20) reads as its own signal: not the normal orange
+  // badge, and not the softer red the status line uses for a failed query.
+  let t = Theme::claude_dark();
+  assert_ne!(t.warning, t.accent, "the prod marker must not read as a normal badge");
+  assert_ne!(t.warning, t.error, "the prod marker is not the query-error red");
 }
