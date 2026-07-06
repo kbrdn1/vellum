@@ -104,6 +104,10 @@ pub struct ExportArgs {
   #[arg(long, value_enum, default_value = "csv")]
   pub format: ExportFormat,
 
+  /// Target table for `--format sql` INSERT statements (required for `sql`).
+  #[arg(long, value_name = "NAME", required_if_eq("format", "sql"))]
+  pub table: Option<String>,
+
   /// Write to this file instead of stdout.
   #[arg(short = 'o', long, value_name = "FILE")]
   pub output: Option<std::path::PathBuf>,
@@ -114,6 +118,8 @@ pub struct ExportArgs {
 pub enum ExportFormat {
   Csv,
   Json,
+  /// `INSERT` statements in the source engine's SQL dialect (needs `--table`).
+  Sql,
 }
 
 /// Run the resolved CLI. Returns `Ok(())` on success; the binary maps an `Err`
@@ -192,6 +198,15 @@ async fn run_export(args: ExportArgs) -> Result<()> {
   let rendered = match args.format {
     ExportFormat::Csv => export::to_csv(&result)?,
     ExportFormat::Json => export::to_json(&result)?,
+    ExportFormat::Sql => {
+      // clap `required_if_eq` guarantees `--table` here; the fallback keeps the
+      // no-`unwrap` rule if the arg wiring ever changes.
+      let table = args
+        .table
+        .as_deref()
+        .ok_or_else(|| VellumError::Arg("`--format sql` needs a target table: pass --table <NAME>".to_string()))?;
+      export::to_sql(&result, table, driver.backend())?
+    }
   };
   write_export(&rendered, args.output.as_deref())
 }
