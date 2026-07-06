@@ -118,7 +118,9 @@ pub async fn run(cli: Cli) -> Result<()> {
       require_terminal()?;
       let driver = SqliteDriver::open_readonly(&db).await?;
       let catalog = driver.introspect().await?;
-      let app = App::browse(catalog, driver.capabilities(), driver.backend());
+      // A raw `--db` file has no `.vellum.toml` entry, so it is never a flagged
+      // production connection.
+      let app = App::browse(catalog, driver.capabilities(), driver.backend(), false);
       tui::browse(Box::new(driver), app).await
     }
     (None, Some(_)) => Err(VellumError::Arg("--db <FILE> is required to run a query".to_string())),
@@ -165,7 +167,7 @@ async fn browse_connection(name: &str) -> Result<()> {
   let credential = resolve_credential(connection.backend, name, &KeyringStore::new())?;
   let driver = connect_named(connection, credential).await?;
   let catalog = driver.introspect().await?;
-  let app = App::browse(catalog, driver.capabilities(), driver.backend());
+  let app = App::browse(catalog, driver.capabilities(), driver.backend(), connection.production);
   tui::browse(driver, app).await
 }
 

@@ -58,7 +58,10 @@ fn render_browse(frame: &mut Frame, app: &App) {
 /// `vellum <version>` chip.
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
   let engine = app.backend().map(|b| b.as_str()).unwrap_or("");
-  frame.render_widget(Paragraph::new(header_line(engine, area.width as usize)), area);
+  frame.render_widget(
+    Paragraph::new(header_line(engine, app.is_production(), area.width as usize)),
+    area,
+  );
 }
 
 /// The schema tree, gwm-style: a `[1] Schema (N)` pane title, each visible node
@@ -276,11 +279,11 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 
 // ── Pure builders (no ratatui backend — unit-tested in tui_view_tests.rs) ──
 
-/// The header line: a ` <label> ` badge on the left (the engine tag), the
-/// ` vellum <version> ` chip pinned right, space-padded to exactly `width`.
-/// Narrower than the chip, the chip is clipped alone; zero width is an empty
-/// line.
-pub fn header_line(label: &str, width: usize) -> Line<'static> {
+/// The header line: a ` <label> ` badge on the left (the engine tag), a
+/// ` PROD ` badge (warning colour) when `production`, the ` vellum <version> `
+/// chip pinned right, space-padded to exactly `width`. Narrower than the chip,
+/// the chip is clipped alone; zero width is an empty line.
+pub fn header_line(label: &str, production: bool, width: usize) -> Line<'static> {
   if width == 0 {
     return Line::default();
   }
@@ -290,10 +293,13 @@ pub fn header_line(label: &str, width: usize) -> Line<'static> {
   if width <= version_w {
     return Line::from(Span::styled(truncate(&version, width), version_style));
   }
+  // The left side (engine badge + optional PROD badge) may use at most the room
+  // left of the pinned version chip, so the line stays exactly `width` wide.
+  let left_budget = width - version_w;
   let mut spans: Vec<Span<'static>> = Vec::new();
   let mut used = 0usize;
   if !label.is_empty() {
-    let badge = truncate(&format!(" {label} "), width - version_w);
+    let badge = truncate(&format!(" {label} "), left_budget);
     used = badge.width();
     spans.push(Span::styled(
       badge,
@@ -301,6 +307,19 @@ pub fn header_line(label: &str, width: usize) -> Line<'static> {
       // themeable role — same for the status context chip below.
       Style::new()
         .bg(THEME.accent)
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD),
+    ));
+  }
+  if production && used < left_budget {
+    let badge = truncate(" PROD ", left_budget - used);
+    used += badge.width();
+    spans.push(Span::styled(
+      badge,
+      // Warning role, black fg for contrast — the same badge treatment as the
+      // engine tag, deliberately red so a live-prod session is unmistakable.
+      Style::new()
+        .bg(THEME.warning)
         .fg(Color::Black)
         .add_modifier(Modifier::BOLD),
     ));

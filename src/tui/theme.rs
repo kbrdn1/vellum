@@ -2,7 +2,7 @@
 //!
 //! A role-based [`Theme`]: every visual signal maps to a semantic role
 //! (`focus`, `accent`, `text`, `dim`, `muted`, `selection_bg`, `schema`,
-//! `view`, `error`) rather than a hardcoded `Color::Cyan`. The renderer reads
+//! `view`, `error`, `warning`) rather than a hardcoded `Color::Cyan`. The renderer reads
 //! `theme.<role>`, so the palette lives in one place and the readability
 //! decisions (which grey is a NULL, which orange is a focused border) are
 //! stated once.
@@ -43,6 +43,11 @@ pub struct Theme {
   pub view: Color,
   /// Error log on the status line.
   pub error: Color,
+  /// Production/danger marker: the `PROD` badge on a connection flagged
+  /// `production` in `.vellum.toml` (#20). Its own role — a saturated alarm red,
+  /// distinct from the softer `error` red and the orange `accent` — so a
+  /// live-prod session is unmistakable.
+  pub warning: Color,
 }
 
 impl Default for Theme {
@@ -68,6 +73,7 @@ impl Theme {
       schema: Color::Rgb(0xFF, 0xDF, 0x61),
       view: Color::Rgb(0xC7, 0x9B, 0xFF),
       error: Color::Rgb(0xFF, 0x7A, 0x7A),
+      warning: Color::Rgb(0xE5, 0x48, 0x4D),
     }
   }
 }

@@ -49,6 +49,10 @@ pub struct App {
   /// The engine this browse session talks to (`None` in one-shot / query mode) —
   /// the `[sqlite]`-style header badge.
   backend: Option<Backend>,
+  /// Whether the browsed connection is flagged `production` in `.vellum.toml`
+  /// (#20): the header badges it in the warning colour. Always `false` outside
+  /// browse mode (one-shot / SQL console carry no connection).
+  production: bool,
   /// The last browse fetch error, surfaced on the status line (#85). Set when a
   /// page query fails; cleared by [`apply_page`](App::apply_page) on the next
   /// successful fetch. `None` at rest and outside browse mode.
@@ -97,6 +101,7 @@ impl App {
       current_relation: None,
       displayed_query: None,
       backend: None,
+      production: false,
       fetch_error: None,
       quit: false,
     }
@@ -105,7 +110,9 @@ impl App {
   /// Browse mode: a schema sidebar over `catalog`, plus an empty result table
   /// that selecting a relation fills (#15). Focus starts on the sidebar.
   /// `capabilities.schemas` collapses the schema level for engines without one.
-  pub fn browse(catalog: Catalog, capabilities: Capabilities, backend: Backend) -> Self {
+  /// `production` badges a live-prod connection in the header warning colour
+  /// (#20).
+  pub fn browse(catalog: Catalog, capabilities: Capabilities, backend: Backend, production: bool) -> Self {
     let empty = empty_result();
     Self {
       table: TableState::new(empty),
@@ -121,6 +128,7 @@ impl App {
       current_relation: None,
       displayed_query: None,
       backend: Some(backend),
+      production,
       fetch_error: None,
       quit: false,
     }
@@ -145,6 +153,7 @@ impl App {
       current_relation: None,
       displayed_query: None,
       backend: None,
+      production: false,
       fetch_error: None,
       quit: false,
     }
@@ -173,6 +182,12 @@ impl App {
   /// The engine this browse session talks to — the header badge.
   pub fn backend(&self) -> Option<Backend> {
     self.backend
+  }
+
+  /// Whether the browsed connection is flagged `production` (#20) — the view
+  /// badges the header in the warning colour. Always `false` outside browse mode.
+  pub fn is_production(&self) -> bool {
+    self.production
   }
 
   /// The status-line context breadcrumb: `schema.relation` once a relation is
