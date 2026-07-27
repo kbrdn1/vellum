@@ -861,3 +861,20 @@ fn a_newer_message_replaces_the_export_status() {
   assert_eq!(app.export_status(), None, "a successful page clears the export status");
   assert_eq!(app.fetch_error(), None, "…and the fetch error");
 }
+
+#[test]
+fn the_status_line_shows_the_newest_message() {
+  // The view is dumb: it prints whatever `status_message` resolves to. Both
+  // writers share the one line, and the most recent one wins — an export
+  // outcome must not hide behind an older fetch error, nor the reverse.
+  let mut app = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  assert_eq!(app.status_message(), None, "nothing to say at rest");
+  app.set_fetch_error("public.orders: driver error: boom".into());
+  assert_eq!(app.status_message(), Some("public.orders: driver error: boom"));
+  app.set_export_status("wrote public.users.csv (3 rows)".into());
+  assert_eq!(
+    app.status_message(),
+    Some("wrote public.users.csv (3 rows)"),
+    "the export outcome supersedes the older fetch error"
+  );
+}

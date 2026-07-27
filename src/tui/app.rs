@@ -275,6 +275,12 @@ impl App {
     self.export_status = Some(message);
   }
 
+  /// What the status line should print: the newest of the export outcome
+  /// (#102) and the browse fetch error (#85), or nothing at rest.
+  pub fn status_message(&self) -> Option<&str> {
+    None
+  }
+
   /// The SQL editor buffer, if in query mode (read-only, for the view).
   pub fn editor(&self) -> Option<&EditorState> {
     self.editor.as_ref()
