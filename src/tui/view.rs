@@ -354,6 +354,7 @@ pub fn status_line(context: &str, message: Option<&str>, width: usize) -> Line<'
     ("Enter", "open"),
     ("n/p", "page"),
     ("s", "sort"),
+    ("e/E", "export"),
     ("q", "quit"),
   ];
   if width == 0 {
