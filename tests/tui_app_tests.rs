@@ -787,3 +787,77 @@ fn non_browse_modes_are_never_production() {
   assert!(!App::new(grid(1, 1)).is_production());
   assert!(!App::query().is_production());
 }
+
+// ── Export action (#102) ──────────────────────────────────────────────────
+
+use vellum::tui::app::ExportKind;
+
+#[test]
+fn export_keys_request_csv_and_json_from_the_table_pane() {
+  // `e`/`E` on the table pane raise a pure export intent the runtime drains and
+  // services — same shape as the page request / run-query intents.
+  let mut app = App::new(grid(2, 3));
+  assert_eq!(app.take_export_request(), None, "no export intent at rest");
+  app.on_key('e');
+  assert_eq!(app.take_export_request(), Some(ExportKind::Csv), "`e` exports CSV");
+  assert_eq!(app.take_export_request(), None, "draining clears the intent");
+  app.on_key('E');
+  assert_eq!(app.take_export_request(), Some(ExportKind::Json), "`E` exports JSON");
+}
+
+#[test]
+fn export_keys_are_inert_on_the_sidebar() {
+  // The sidebar navigates the schema tree; there is no displayed result to dump
+  // until the table pane has focus.
+  let mut app = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  assert_eq!(app.focus(), Focus::Sidebar);
+  app.on_key('e');
+  assert_eq!(app.take_export_request(), None, "no export from the sidebar");
+  app.on_key('\t'); // focus the table
+  app.on_key('e');
+  assert_eq!(
+    app.take_export_request(),
+    Some(ExportKind::Csv),
+    "the table pane exports"
+  );
+}
+
+#[test]
+fn export_keys_are_plain_text_in_the_editor() {
+  // In the SQL editor every printable key is text — `e` types `e`, it does not
+  // export (the same rule that keeps `q` from quitting there).
+  let mut app = App::query();
+  app.on_key('e');
+  assert_eq!(app.take_export_request(), None, "the editor types `e`");
+  assert_eq!(app.editor().expect("query mode has an editor").text(), "e");
+}
+
+#[test]
+fn export_status_is_surfaced_on_the_status_line() {
+  // The runtime reports the outcome (path written, or the failure) through the
+  // App so the view can print it on the status line — never `println!`.
+  let mut app = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  assert_eq!(app.export_status(), None, "no export status at rest");
+  app.set_export_status("wrote public.users.csv (3 rows)".into());
+  assert_eq!(app.export_status(), Some("wrote public.users.csv (3 rows)"));
+}
+
+#[test]
+fn a_newer_message_replaces_the_export_status() {
+  // One status channel, most recent message wins: a fetch error after an export
+  // must not sit behind a stale "wrote …", and a successful page clears both.
+  let mut app = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  app.set_export_status("wrote public.users.csv (3 rows)".into());
+  app.set_fetch_error("public.orders: driver error: boom".into());
+  assert_eq!(app.export_status(), None, "a fetch error supersedes the export status");
+  assert_eq!(app.fetch_error(), Some("public.orders: driver error: boom"));
+
+  app.set_export_status("wrote public.users.csv (3 rows)".into());
+  app.on_key(' ');
+  app.on_key('j');
+  app.on_key('\n');
+  app.take_page_target();
+  app.apply_page(grid(2, 3));
+  assert_eq!(app.export_status(), None, "a successful page clears the export status");
+  assert_eq!(app.fetch_error(), None, "…and the fetch error");
+}

@@ -83,6 +83,16 @@ pub struct PageTarget {
   pub order_by: Option<String>,
 }
 
+/// Which serialisation an export intent asks for (#102). CSV and JSON only:
+/// both render from the displayed result alone, while a SQL dump needs a target
+/// table name the TUI has no way to ask for yet (`vellum export --format sql
+/// --table` covers that path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+  Csv,
+  Json,
+}
+
 impl App {
   /// One-shot result mode: just the result table, cursor on the first row, no
   /// sidebar. Unchanged from Phase 0.
@@ -234,6 +244,20 @@ impl App {
   pub fn set_fetch_error(&mut self, message: String) {
     self.fetch_error = Some(message);
   }
+
+  /// Take the pending export intent (cleared on read). Set by `e`/`E` on the
+  /// table pane; the runtime serialises the displayed result and writes it.
+  pub fn take_export_request(&mut self) -> Option<ExportKind> {
+    None
+  }
+
+  /// The outcome of the last export, for the status line (#102).
+  pub fn export_status(&self) -> Option<&str> {
+    None
+  }
+
+  /// Record the outcome of an export so the status line can show it.
+  pub fn set_export_status(&mut self, _message: String) {}
 
   /// The SQL editor buffer, if in query mode (read-only, for the view).
   pub fn editor(&self) -> Option<&EditorState> {
