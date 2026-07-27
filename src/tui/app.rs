@@ -426,6 +426,17 @@ impl App {
     self.requery = true;
   }
 
+  /// Raise an export intent for the runtime to service (#102). Gated on the
+  /// paginated (browse) layout — the only one that renders a status line, and
+  /// so the only one that can report where the file went. Exporting from the
+  /// full-frame one-shot grid would write a file silently, which is worse than
+  /// not exporting at all. Same self-gating as [`request_page`](Self::request_page).
+  fn request_export(&mut self, kind: ExportKind) {
+    if self.paginator.is_some() {
+      self.export_request = Some(kind);
+    }
+  }
+
   /// Move the browse cursor a page if that page exists, recording the request
   /// for the runtime to fetch. No-op in one-shot mode or at a boundary.
   fn request_page(&mut self, request: PageRequest) {
@@ -481,8 +492,8 @@ impl App {
           'n' => self.request_page(PageRequest::Next),
           'p' => self.request_page(PageRequest::Prev),
           's' => self.sort_current_column(),
-          'e' => self.export_request = Some(ExportKind::Csv),
-          'E' => self.export_request = Some(ExportKind::Json),
+          'e' => self.request_export(ExportKind::Csv),
+          'E' => self.request_export(ExportKind::Json),
           _ => on_table_key(&mut self.table, key),
         },
         // Handled by the early return above.

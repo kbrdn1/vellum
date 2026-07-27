@@ -19,19 +19,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   currently-displayed page to CSV / JSON, through the same pure `to_csv` /
   `to_json` core the `vellum export` CLI uses (#17). The key raises an intent
   the runtime drains — the state transition stays pure and unit-tested — and
-  the file is written next to the working directory, named after the open
-  relation (`public.users.csv`, the schema prefix dropped on engines without a
-  schema level, `result.csv` in one-shot / SQL-console mode where no relation
-  is open). Every name segment is sanitised to `[A-Za-z0-9._-]`, so a hostile
-  identifier cannot carry a path separator out of that directory, and an
-  **existing file is refused, never overwritten** — the name is auto-generated,
-  so nobody consented to the clobber. The outcome (`wrote public.users.csv
-  (50 rows)`, or the failure) rides the status line, which now resolves to the
-  newest of the export outcome and the #85 fetch error; an export failure ends
-  no more sessions than a fetch failure does. The keys are inert on the schema
-  sidebar and stay plain text in the SQL editor, and the hint row advertises
-  them. SQL export stays CLI-only: a dump needs a target table name the TUI has
-  no way to prompt for yet.
+  the file is written in the working directory, named after the open relation
+  (`public.users.csv`, the schema prefix dropped on engines without a schema
+  level, `result.csv` when no relation is open). Every name segment is
+  sanitised to `[A-Za-z0-9._-]`, so a hostile identifier cannot carry a path
+  separator out of that directory, and an **existing file is refused, never
+  overwritten** — the write is an atomic `create_new`, so it also refuses a
+  symlink standing where the export would go rather than following it out of
+  the directory. The action is gated to the browse layout: one-shot mode
+  renders the grid full-frame with no status line, and an export nothing on
+  screen can report is worse than no export. The outcome (`wrote
+  public.users.csv (50 rows)`, or the failure) rides the status line, which now
+  resolves to the newest of the export outcome and the #85 fetch error; an
+  export failure ends no more sessions than a fetch failure does. The keys are
+  inert on the schema sidebar and stay plain text in the SQL editor, and the
+  hint row advertises them. SQL export stays CLI-only: a dump needs a target
+  table name the TUI has no way to prompt for yet.
 - **Phase 1 — CSV / JSON / SQL export (#17):** a new `vellum export` subcommand
   runs one read-only query and serialises the result. `--db <FILE>` (SQLite) or
   `--conn <NAME>` (a named `.vellum.toml` connection, resolved exactly like

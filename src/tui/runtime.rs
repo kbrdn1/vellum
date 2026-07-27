@@ -7,12 +7,13 @@
 //! real terminal and is left to the manual Phase 0 gate.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
 use crate::driver::Driver;
-use crate::error::Result;
+use crate::error::{Result, VellumError};
 use crate::export;
 use crate::model::{Backend, QueryResult};
 use crate::tui::app::{App, ExportKind, PageTarget};
@@ -123,21 +124,37 @@ fn service_export(app: &mut App, kind: ExportKind) {
 pub fn export_result(app: &mut App, base: &Path, kind: ExportKind) {
   let name = export_file_name(app.current_relation(), kind);
   let path = base.join(&name);
-  if path.exists() {
-    app.set_export_status(format!("{name} already exists — not overwritten"));
-    return;
-  }
-  let result = app.table().result();
-  let rows = result.rows.len();
-  let written = match kind {
-    ExportKind::Csv => export::to_csv(result),
-    ExportKind::Json => export::to_json(result),
-  }
-  .and_then(|rendered| fs::write(&path, rendered).map_err(Into::into));
+  let (rendered, rows) = {
+    let result = app.table().result();
+    let rendered = match kind {
+      ExportKind::Csv => export::to_csv(result),
+      ExportKind::Json => export::to_json(result),
+    };
+    (rendered, result.rows.len())
+  };
+  // `create_new` is the guard, not an `exists()` check before the write: it is
+  // atomic (no TOCTOU window) and it refuses *any* existing entry, including a
+  // symlink. `Path::exists()` follows links and reports `false` for a dangling
+  // one, so the write would have created the link's target — outside `base`.
+  let written = rendered.and_then(|text| {
+    fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .open(&path)
+      .and_then(|mut file| file.write_all(text.as_bytes()))
+      .map_err(Into::into)
+  });
   match written {
     Ok(()) => app.set_export_status(format!("wrote {name} ({rows} rows)")),
+    Err(e) if is_already_exists(&e) => app.set_export_status(format!("{name} already exists — not overwritten")),
     Err(e) => app.set_export_status(format!("{name}: {e}")),
   }
+}
+
+/// Whether a failed export is the "the file is already there" case — the
+/// refusal we report specifically, rather than as a generic failure.
+fn is_already_exists(error: &VellumError) -> bool {
+  matches!(error, VellumError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists)
 }
 
 /// The auto-generated export file name for the open relation:
@@ -239,9 +256,6 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<
           app.on_key(c);
         }
       }
-    }
-    if let Some(kind) = app.take_export_request() {
-      service_export(app, kind);
     }
     if app.should_quit() {
       break;
