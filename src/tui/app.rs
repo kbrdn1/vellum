@@ -278,7 +278,7 @@ impl App {
   /// What the status line should print: the newest of the export outcome
   /// (#102) and the browse fetch error (#85), or nothing at rest.
   pub fn status_message(&self) -> Option<&str> {
-    None
+    self.export_status.as_deref().or(self.fetch_error.as_deref())
   }
 
   /// The SQL editor buffer, if in query mode (read-only, for the view).

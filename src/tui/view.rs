@@ -273,7 +273,7 @@ fn render_grid(frame: &mut Frame, app: &App, area: Rect) {
 /// Bottom bar: key hints on the left, the context breadcrumb
 /// (`schema.relation`) pinned right.
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
-  let line = status_line(&app.context_label(), app.fetch_error(), area.width as usize);
+  let line = status_line(&app.context_label(), app.status_message(), area.width as usize);
   frame.render_widget(Paragraph::new(line), area);
 }
 
