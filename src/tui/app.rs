@@ -57,6 +57,13 @@ pub struct App {
   /// page query fails; cleared by [`apply_page`](App::apply_page) on the next
   /// successful fetch. `None` at rest and outside browse mode.
   fetch_error: Option<String>,
+  /// The pending export intent (#102), set by `e`/`E` on the table pane and
+  /// drained by the runtime.
+  export_request: Option<ExportKind>,
+  /// The outcome of the last export, surfaced on the status line (#102). Shares
+  /// the line with [`fetch_error`](App::fetch_error): the most recent message
+  /// wins, and a successful page clears both.
+  export_status: Option<String>,
   quit: bool,
 }
 
@@ -113,6 +120,8 @@ impl App {
       backend: None,
       production: false,
       fetch_error: None,
+      export_request: None,
+      export_status: None,
       quit: false,
     }
   }
@@ -140,6 +149,8 @@ impl App {
       backend: Some(backend),
       production,
       fetch_error: None,
+      export_request: None,
+      export_status: None,
       quit: false,
     }
   }
@@ -165,6 +176,8 @@ impl App {
       backend: None,
       production: false,
       fetch_error: None,
+      export_request: None,
+      export_status: None,
       quit: false,
     }
   }
@@ -243,21 +256,24 @@ impl App {
   /// letting it end the TUI). Cleared on the next successful page.
   pub fn set_fetch_error(&mut self, message: String) {
     self.fetch_error = Some(message);
+    self.export_status = None; // one status line: the newest message wins (#102)
   }
 
   /// Take the pending export intent (cleared on read). Set by `e`/`E` on the
   /// table pane; the runtime serialises the displayed result and writes it.
   pub fn take_export_request(&mut self) -> Option<ExportKind> {
-    None
+    self.export_request.take()
   }
 
   /// The outcome of the last export, for the status line (#102).
   pub fn export_status(&self) -> Option<&str> {
-    None
+    self.export_status.as_deref()
   }
 
   /// Record the outcome of an export so the status line can show it.
-  pub fn set_export_status(&mut self, _message: String) {}
+  pub fn set_export_status(&mut self, message: String) {
+    self.export_status = Some(message);
+  }
 
   /// The SQL editor buffer, if in query mode (read-only, for the view).
   pub fn editor(&self) -> Option<&EditorState> {
@@ -327,6 +343,7 @@ impl App {
       result.rows.truncate(paginator.visible());
       self.table = TableState::new(result);
       self.fetch_error = None; // a successful page clears the last fetch error (#85)
+      self.export_status = None; // …and the export status: it described the old page (#102)
     }
   }
 
@@ -450,13 +467,16 @@ impl App {
             self.open_relation(relation);
           }
         }
-        // In the table pane, `n`/`p` page the browse cursor and `s` sorts the
-        // current column; everything else is vim table navigation. In one-shot
-        // mode `request_page` / `sort_current_column` are inert.
+        // In the table pane, `n`/`p` page the browse cursor, `s` sorts the
+        // current column and `e`/`E` dump the displayed page; everything else is
+        // vim table navigation. In one-shot mode `request_page` /
+        // `sort_current_column` are inert.
         Focus::Table => match key {
           'n' => self.request_page(PageRequest::Next),
           'p' => self.request_page(PageRequest::Prev),
           's' => self.sort_current_column(),
+          'e' => self.export_request = Some(ExportKind::Csv),
+          'E' => self.export_request = Some(ExportKind::Json),
           _ => on_table_key(&mut self.table, key),
         },
         // Handled by the early return above.
