@@ -796,13 +796,30 @@ use vellum::tui::app::ExportKind;
 fn export_keys_request_csv_and_json_from_the_table_pane() {
   // `e`/`E` on the table pane raise a pure export intent the runtime drains and
   // services — same shape as the page request / run-query intents.
-  let mut app = App::new(grid(2, 3));
+  let mut app = App::browse(catalog(), caps(false), Backend::Sqlite, false);
+  app.on_key('\t'); // focus the table
   assert_eq!(app.take_export_request(), None, "no export intent at rest");
   app.on_key('e');
   assert_eq!(app.take_export_request(), Some(ExportKind::Csv), "`e` exports CSV");
   assert_eq!(app.take_export_request(), None, "draining clears the intent");
   app.on_key('E');
   assert_eq!(app.take_export_request(), Some(ExportKind::Json), "`E` exports JSON");
+}
+
+#[test]
+fn export_keys_are_inert_in_one_shot_mode() {
+  // One-shot renders the grid full-frame with no status line, so an export
+  // there would write a file with nothing on screen to say so. The action is
+  // gated to the paginated (browse) layout that can report it — the same
+  // self-gating `n`/`p` and `s` already do.
+  let mut app = App::new(grid(2, 3));
+  app.on_key('e');
+  app.on_key('E');
+  assert_eq!(
+    app.take_export_request(),
+    None,
+    "no silent export where there is no status line to report it"
+  );
 }
 
 #[test]

@@ -383,3 +383,29 @@ fn export_refuses_to_overwrite_an_existing_file() {
   assert!(status.contains("exists"), "says why it refused: {status:?}");
   assert!(!app.should_quit(), "a refused export never ends the session");
 }
+
+#[cfg(unix)]
+#[test]
+fn export_refuses_a_dangling_symlink_instead_of_following_it() {
+  // `Path::exists()` follows links and reports `false` for a broken one, so an
+  // exists-then-write pair would happily create the *target* — outside the base
+  // dir. The write must be atomically exclusive (`create_new`), refusing any
+  // existing entry, link included.
+  let dir = TempDir::new().expect("tempdir");
+  let outside = dir.path().join("outside");
+  fs::create_dir(&outside).expect("outside dir");
+  let base = dir.path().join("base");
+  fs::create_dir(&base).expect("base dir");
+  let victim = outside.join("stolen.csv");
+  std::os::unix::fs::symlink(&victim, base.join("public.users.csv")).expect("symlink");
+
+  let mut app = opened_browse("public", "users", 3);
+  export_result(&mut app, &base, ExportKind::Csv);
+
+  assert!(
+    !victim.exists(),
+    "the symlink target must not be created outside the base dir"
+  );
+  let status = app.export_status().expect("the refusal rides the status line");
+  assert!(status.contains("exists"), "says why it refused: {status:?}");
+}
