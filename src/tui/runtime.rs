@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crate::driver::Driver;
 use crate::error::Result;
 use crate::model::{Backend, QueryResult};
-use crate::tui::app::{App, PageTarget};
+use crate::tui::app::{App, ExportKind, PageTarget};
 use crate::tui::state::sidebar::RelationRef;
 use crate::tui::view;
 
@@ -94,6 +94,18 @@ pub fn apply_fetch(app: &mut App, sql: String, result: Result<QueryResult>, rela
       app.clear_page(); // don't leave the old relation's rows under the new title
     }
   }
+}
+
+/// Serialise the currently-displayed result and write it under `base` (#102),
+/// reporting the outcome on the App's status line. Never propagates: an export
+/// failure must no more end the session than a fetch failure does (#85).
+pub fn export_result(_app: &mut App, _base: &std::path::Path, _kind: ExportKind) {}
+
+/// The auto-generated export file name for the open relation:
+/// `[<schema>.]<relation>.<ext>`, or `result.<ext>` when no relation is open
+/// (one-shot / query mode). Pure.
+pub fn export_file_name(_relation: Option<&RelationRef>, _kind: ExportKind) -> String {
+  String::new()
 }
 
 /// Build the read-only page query for a browse fetch: `SELECT * FROM

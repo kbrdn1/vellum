@@ -243,3 +243,143 @@ fn apply_fetch_clears_the_stale_page_on_failure() {
     "the old successful SQL is cleared too — not shown over an empty grid"
   );
 }
+
+// ── Export action (#102) ───────────────────────────────────────────────────
+
+use std::fs;
+use tempfile::TempDir;
+use vellum::tui::app::ExportKind;
+use vellum::tui::runtime::{export_file_name, export_result};
+
+/// A browse `App` with `relation` open and one page of rows applied — the state
+/// an export dumps from. `schema` may be empty (SQLite-style, no schema level).
+fn opened_browse(schema: &str, relation: &str, rows: usize) -> App {
+  let catalog = Catalog {
+    databases: vec![Database {
+      name: "main".into(),
+      schemas: vec![Schema {
+        name: schema.into(),
+        relations: vec![Relation {
+          name: relation.into(),
+          kind: RelationKind::Table,
+          columns: vec![],
+          foreign_keys: vec![],
+        }],
+      }],
+    }],
+  };
+  let caps = Capabilities {
+    explain: true,
+    schemas: !schema.is_empty(),
+    foreign_keys: true,
+  };
+  let mut app = App::browse(catalog, caps, Backend::Sqlite, false);
+  app.on_key(' '); // expand the database
+                   // Enter opens a relation and toggles a schema node, so at most one extra
+                   // round is needed when the engine has a schema level. Bounded so a sidebar
+                   // regression fails the test instead of hanging it.
+  for _ in 0..4 {
+    if app.current_relation().is_some() {
+      break;
+    }
+    app.on_key('j');
+    app.on_key('\n');
+  }
+  app.current_relation().expect("the relation is opened");
+  app.take_page_target();
+  app.apply_page(page(rows));
+  app
+}
+
+/// An `id`-only result of `rows` rows.
+fn page(rows: usize) -> QueryResult {
+  QueryResult {
+    columns: vec![Column {
+      name: "id".into(),
+      kind: TypeKind::Int,
+    }],
+    rows: (0..rows).map(|r| vec![Value::Int(r as i64)]).collect(),
+    affected: None,
+  }
+}
+
+#[test]
+fn export_file_name_derives_from_the_open_relation() {
+  assert_eq!(
+    export_file_name(Some(&rel("public", "users")), ExportKind::Csv),
+    "public.users.csv"
+  );
+  assert_eq!(
+    export_file_name(Some(&rel("", "users")), ExportKind::Json),
+    "users.json",
+    "no schema level (SQLite) drops the prefix"
+  );
+}
+
+#[test]
+fn export_file_name_sanitises_and_falls_back() {
+  // A relation name is an arbitrary identifier — the same hostile input the SQL
+  // paths quote against. Anything outside [A-Za-z0-9._-] becomes `_`, so the
+  // auto-generated name can never carry a path separator out of the base dir.
+  assert_eq!(
+    export_file_name(Some(&rel("../etc", "pas swd")), ExportKind::Csv),
+    ".._etc.pas_swd.csv"
+  );
+  assert_eq!(
+    export_file_name(None, ExportKind::Csv),
+    "result.csv",
+    "one-shot / query mode has no relation to name the file after"
+  );
+  assert_eq!(
+    export_file_name(Some(&rel("", "")), ExportKind::Json),
+    "result.json",
+    "an empty name falls back rather than writing a dotfile"
+  );
+}
+
+#[test]
+fn export_writes_the_displayed_page_and_reports_it() {
+  let dir = TempDir::new().expect("tempdir");
+  let mut app = opened_browse("public", "users", 3);
+  export_result(&mut app, dir.path(), ExportKind::Csv);
+
+  let written = fs::read_to_string(dir.path().join("public.users.csv")).expect("the file is written");
+  assert_eq!(
+    written,
+    vellum::export::to_csv(&page(3)).expect("csv"),
+    "the file carries the displayed result, serialised by the export core"
+  );
+  let status = app.export_status().expect("the outcome rides the status line");
+  assert!(status.contains("public.users.csv"), "names the file: {status:?}");
+  assert!(status.contains('3'), "names the row count: {status:?}");
+  assert!(!app.should_quit(), "an export never ends the session");
+}
+
+#[test]
+fn export_json_writes_the_json_serialisation() {
+  let dir = TempDir::new().expect("tempdir");
+  let mut app = opened_browse("", "users", 2);
+  export_result(&mut app, dir.path(), ExportKind::Json);
+  let written = fs::read_to_string(dir.path().join("users.json")).expect("the file is written");
+  assert_eq!(written, vellum::export::to_json(&page(2)).expect("json"));
+}
+
+#[test]
+fn export_refuses_to_overwrite_an_existing_file() {
+  // The name is auto-generated, so the user never consciously consented to a
+  // clobber — refuse and say so rather than destroy an existing file.
+  let dir = TempDir::new().expect("tempdir");
+  fs::write(dir.path().join("public.users.csv"), "keep me").expect("seed");
+  let mut app = opened_browse("public", "users", 3);
+  export_result(&mut app, dir.path(), ExportKind::Csv);
+
+  assert_eq!(
+    fs::read_to_string(dir.path().join("public.users.csv")).expect("still there"),
+    "keep me",
+    "the existing file is left untouched"
+  );
+  let status = app.export_status().expect("the refusal rides the status line");
+  assert!(status.contains("public.users.csv"), "names the file: {status:?}");
+  assert!(status.contains("exists"), "says why it refused: {status:?}");
+  assert!(!app.should_quit(), "a refused export never ends the session");
+}
