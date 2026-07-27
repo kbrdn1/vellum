@@ -30,6 +30,11 @@ impl TableState {
     }
   }
 
+  /// The wrapped result, whole — what the export action serialises (#102).
+  pub fn result(&self) -> &QueryResult {
+    &self.result
+  }
+
   /// The column headers.
   pub fn columns(&self) -> &[Column] {
     &self.result.columns

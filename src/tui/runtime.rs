@@ -6,12 +6,17 @@
 //! `tui_runtime_tests.rs`); only the irreducible draw/read/quit glue needs a
 //! real terminal and is left to the manual Phase 0 gate.
 
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
 use crate::driver::Driver;
-use crate::error::Result;
+use crate::error::{Result, VellumError};
+use crate::export;
 use crate::model::{Backend, QueryResult};
-use crate::tui::app::{App, PageTarget};
+use crate::tui::app::{App, ExportKind, PageTarget};
 use crate::tui::state::sidebar::RelationRef;
 use crate::tui::view;
 
@@ -71,6 +76,9 @@ async fn browse_loop(terminal: &mut ratatui::DefaultTerminal, driver: &dyn Drive
       let result = driver.query(&sql).await;
       apply_fetch(app, sql, result, &target.relation);
     }
+    if let Some(kind) = app.take_export_request() {
+      service_export(app, kind);
+    }
     if app.should_quit() {
       break;
     }
@@ -94,6 +102,97 @@ pub fn apply_fetch(app: &mut App, sql: String, result: Result<QueryResult>, rela
       app.clear_page(); // don't leave the old relation's rows under the new title
     }
   }
+}
+
+/// Service a pending export intent: write the displayed result under the
+/// process working directory. A working directory we cannot read is reported
+/// like any other export failure — never propagated.
+fn service_export(app: &mut App, kind: ExportKind) {
+  match std::env::current_dir() {
+    Ok(dir) => export_result(app, &dir, kind),
+    Err(e) => app.set_export_status(format!("export failed: {e}")),
+  }
+}
+
+/// Serialise the currently-displayed result and write it under `base` (#102),
+/// reporting the outcome on the App's status line. Never propagates: an export
+/// failure must no more end the session than a fetch failure does (#85).
+///
+/// The file is named after the open relation ([`export_file_name`]) and an
+/// existing one is **refused, never overwritten** — the name is auto-generated,
+/// so the user never consciously consented to a clobber.
+pub fn export_result(app: &mut App, base: &Path, kind: ExportKind) {
+  let name = export_file_name(app.current_relation(), kind);
+  let path = base.join(&name);
+  let (rendered, rows) = {
+    let result = app.table().result();
+    let rendered = match kind {
+      ExportKind::Csv => export::to_csv(result),
+      ExportKind::Json => export::to_json(result),
+    };
+    (rendered, result.rows.len())
+  };
+  // `create_new` is the guard, not an `exists()` check before the write: it is
+  // atomic (no TOCTOU window) and it refuses *any* existing entry, including a
+  // symlink. `Path::exists()` follows links and reports `false` for a dangling
+  // one, so the write would have created the link's target — outside `base`.
+  let written = rendered.and_then(|text| {
+    fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .open(&path)
+      .and_then(|mut file| file.write_all(text.as_bytes()))
+      .map_err(Into::into)
+  });
+  match written {
+    Ok(()) => app.set_export_status(format!("wrote {name} ({rows} rows)")),
+    Err(e) if is_already_exists(&e) => app.set_export_status(format!("{name} already exists — not overwritten")),
+    Err(e) => app.set_export_status(format!("{name}: {e}")),
+  }
+}
+
+/// Whether a failed export is the "the file is already there" case — the
+/// refusal we report specifically, rather than as a generic failure.
+fn is_already_exists(error: &VellumError) -> bool {
+  matches!(error, VellumError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists)
+}
+
+/// The auto-generated export file name for the open relation:
+/// `[<schema>.]<relation>.<ext>`, or `result.<ext>` when no relation is open
+/// (one-shot / query mode). Every segment is sanitised to `[A-Za-z0-9._-]`, so
+/// a hostile identifier cannot carry a path separator out of the base dir —
+/// the same defensive stance the SQL paths take when quoting one. Pure.
+pub fn export_file_name(relation: Option<&RelationRef>, kind: ExportKind) -> String {
+  let ext = match kind {
+    ExportKind::Csv => "csv",
+    ExportKind::Json => "json",
+  };
+  let stem = relation
+    .map(|r| {
+      [r.schema.as_str(), r.relation.as_str()]
+        .into_iter()
+        .filter(|segment| !segment.is_empty())
+        .map(sanitise_segment)
+        .collect::<Vec<_>>()
+        .join(".")
+    })
+    .unwrap_or_default();
+  let stem = if stem.is_empty() { "result" } else { &stem };
+  format!("{stem}.{ext}")
+}
+
+/// Map anything outside `[A-Za-z0-9._-]` to `_`.
+fn sanitise_segment(segment: &str) -> String {
+  segment
+    .chars()
+    .map(|c| {
+      if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+        c
+      } else {
+        '_'
+      }
+    })
+    .collect()
 }
 
 /// Build the read-only page query for a browse fetch: `SELECT * FROM

@@ -947,3 +947,12 @@ fn status_line_colours_the_log_message() {
     log.style
   );
 }
+
+#[test]
+fn status_line_advertises_the_export_keys() {
+  // A binding nobody can discover may as well not exist: `e`/`E` join the hint
+  // row next to the other table-pane actions (#102). 100 columns so the hints
+  // are not the ones being truncated.
+  let text = flat(&status_line("main.users", None, 100));
+  assert!(text.contains("e/E export"), "export hint present: {text:?}");
+}
